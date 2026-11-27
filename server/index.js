@@ -190,7 +190,7 @@ function textoAmbitoFallback(conFormulario = true) {
 /* pregunta en texto. Ninguna vía sustituye a la respuesta explícita.    */
 /* ------------------------------------------------------------------ */
 
-const VERSION = '1.7.2'; // debe coincidir con manifest.json (lo comprueba test/protocolo.js)
+const VERSION = '1.7.3'; // debe coincidir con manifest.json (lo comprueba test/protocolo.js)
 
 const RESOURCE_CENDOJ_URI = 'ui://boe-consolidada/cendoj-permiso.html';
 

@@ -24,10 +24,10 @@ Ninguna otra fuente.
 0. **Si tienes la versión anterior, «BOE · Legislación consolidada» (1.6.0 o anterior), desinstálala antes**: Ajustes → Extensiones → la extensión → «…» → Desinstalar. Desde la 1.6.1 tiene otro nombre y otro autor, y Claude Desktop la trata como una extensión distinta: si no la desinstalas, quedan las dos, con las herramientas repetidas. Tu proyecto y tus conversaciones no se borran.
 1. Abre Claude Desktop → **Ajustes → Extensiones**.
 2. Pulsa **Ajustes avanzados** y busca la sección **Extension Developer**.
-3. **Install Extension…** y selecciona `consulta-boletines-oficiales-v<versión>.mcpb` (p. ej. `consulta-boletines-oficiales-v1.6.1.mcpb`; hasta la 1.6.0 se llamaba `boe-consolidada-v<versión>.mcpb`).
+3. **Install Extension…** y selecciona `consulta-boletines-oficiales-v<versión>.mcpb` (p. ej. `consulta-boletines-oficiales-v1.7.3.mcpb`; hasta la 1.6.0 se llamaba `boe-consolidada-v<versión>.mcpb`).
 4. Acepta y reinicia Claude.
 
-Debería aparecer «Consulta Boletines Oficiales - Legislación consolidada v<versión>» con 20 herramientas. Comprueba que ya no aparece «BOE · Legislación consolidada» (paso 0).
+Debería aparecer «Consulta Boletines Oficiales - Legislación consolidada v<versión>» con 24 herramientas. Comprueba que ya no aparece «BOE · Legislación consolidada» (paso 0).
 
 ### Alternativa sin .mcpb
 

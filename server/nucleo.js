@@ -299,6 +299,7 @@ let transporteHttp = transporteHttps;
  *   transporte: async ({host, path, accept, ca, timeoutMs}) => {status, headers, body}
  */
 function configurar(opciones = {}) {
+  if (opciones.vaciarCacheMemoria) cache.clear(); // solo para las pruebas
   if (opciones.cacheDir !== undefined) {
     CACHE_DIR = opciones.cacheDir || CACHE_DIR_POR_DEFECTO;
     discoDisponible = true;
@@ -791,7 +792,64 @@ function elegirPorNumeroOficial(nombre, candidatos) {
   return { elegido: empatadas[0], alternativas: empatadas.slice(1) };
 }
 
-async function resolverNorma(nombre) {
+// Citas por fecha ("Orden de 4 de mayo de 2009"). Fuga corregida el 27/11/2026: lo
+// que sigue a la fecha en un escrito (direcciones, nombres...) NUNCA va en una
+// petición; solo se usa en local para elegir entre candidatas.
+const CITA_POR_FECHA =
+  '(?:Real\\s+)?(?:Orden(?:\\s+Foral)?|Resoluci[óo]n|Decreto(?:[-\\s]ley|\\s+(?:Foral(?:\\s+Legislativo)?|Legislativo))?|Ley(?:\\s+(?:Foral|Org[áa]nica))?)' +
+  '\\s+de\\s+\\d{1,2}\\s+de\\s+[a-záéíóúñ]+\\s+del?\\s+\\d{4}';
+const RE_CITA_POR_FECHA = new RegExp(`\\b${CITA_POR_FECHA}\\b`, 'i');
+// Lo que puede preceder a la cita sin dejar de ser "una cita por fecha".
+const RE_PREAMBULO_CITA = /^(?:(?:el|la)\s+)?(?:(?:citad|referid|mencionad|indicad|expresad|antedich)[oa]\s+)?$/i;
+// Una cita que nombra un órgano autonómico no se resuelve con una norma que no lo nombre.
+const _RE_ORGANO_AUTONOMICO = /\b(?:consejer[oa]s?|consejer[ií]a|conseller[ao]?|conseller[ií]a|conselleir[oa]|lehendakari|gobierno vasco|bopv)(?![a-záéíóúñ])/i;
+
+// Palabras que no identifican una norma: no sirven para elegir entre candidatas.
+const _PALABRAS_SIN_PESO_RE = /\b(?:orden|resoluci[oó]n|decreto|ley|sobre|aprueban?|regulan?|establecen?|modifican?|disponen?|dicta|publica|relativ[oa]|mediante|seg[uú]n|conforme|dich[oa]|citad[oa]|referid[oa]|mencionad[oa]|indicad[oa]|expresad[oa]|antedich[oa])(?![a-záéíóúñ])/gi;
+
+/**
+ * La única candidata de la que no hay duda, o null. `resto` es lo citado además
+ * de la fecha: sin nada con que comparar, vale solo si hay una candidata; si
+ * hay algo, tiene que compartir con el título más palabras que ninguna otra.
+ */
+function elegirSinDuda(resto, candidatas, titulo) {
+  const util = (t) => String(t || '').replace(_PALABRAS_SIN_PESO_RE, ' ');
+  const pedido = util(resto);
+  if (!solapamientoPalabras(resto, resto)) return candidatas.length === 1 ? candidatas[0] : null;
+  const puntos = candidatas.map((x) => solapamientoPalabras(pedido, util(titulo(x))));
+  const mejor = Math.max(0, ...puntos);
+  const empatadas = candidatas.filter((_, i) => puntos[i] === mejor);
+  return mejor > 0 && empatadas.length === 1 ? empatadas[0] : null;
+}
+
+/**
+ * Busca en el BOE solo `consulta` (como mucho, hasta la fecha) y elige en local
+ * con `resto` (lo que seguía a la fecha). Solo resuelve si no hay duda: una
+ * única candidata sin más datos, o una única con más palabras compartidas.
+ * La búsqueda por título del BOE encuentra la frase en cualquier parte, así que
+ * con `anclada` el título tiene que empezar por la cita (caso real: "Ley de 8 de
+ * junio de 1957" devolvía primero una Instrucción de 2025 que la menciona).
+ */
+async function resolverNormaPorFecha(consulta, resto, anclada) {
+  const q = norm(consulta);
+  const empieza = (titulo) => {
+    const t = norm(titulo).replace(/^real (?=decreto)/, '');
+    const inicio = q.replace(/^real (?=decreto)/, '');
+    return t.startsWith(inicio) && !/^\d/.test(t.slice(inicio.length));
+  };
+  const conOrgano = _RE_ORGANO_AUTONOMICO.test(resto);
+  const candidatas = (await buscarNormas({ titulo: consulta, limite: 50 })).filter(
+    (x) => (!anclada || empieza(x.titulo || '')) && (!conOrgano || _RE_ORGANO_AUTONOMICO.test(x.titulo || ''))
+  );
+  return elegirSinDuda(resto, candidatas, (x) => String(x.titulo || '').replace(RE_CITA_POR_FECHA, ' '));
+}
+
+/**
+ * @param {string} nombre lo citado: lo único que puede ir en la búsqueda por título
+ * @param {string} [contexto] texto del escrito alrededor de la cita: se mira en
+ *   local (número oficial, atajo, desempate); nunca se envía como texto.
+ */
+async function resolverNorma(nombre, contexto) {
   // B2: si el propio nombre ya trae un número oficial explícito ("Ley 42/2015,
   // de reforma de la Ley de Enjuiciamiento Civil"), esa es la referencia
   // INEQUÍVOCA a la norma citada -- tiene que ganar a un atajo por alias
@@ -799,14 +857,16 @@ async function resolverNorma(nombre) {
   // descriptiva, de paso. Antes el atajo se probaba primero y "ganaba" siempre
   // que hiciese match, aunque el número presente en el mismo texto apuntase a
   // otra norma distinta (la que reforma, no la reformada).
-  const numero = String(nombre).match(/(\d+\/\d{4})/);
+  // Con una cita por fecha, lo que sigue puede nombrar OTRA norma: no se mira.
+  const local = contexto && !RE_CITA_POR_FECHA.test(nombre) ? contexto : nombre;
+  const numero = String(local).match(/(\d+\/\d{4})/);
   if (numero) {
     // B12 (19/11/2026): el límite era 5 y dejaba fuera la norma buscada cuando
     // el mismo número lo comparten varias (la Ley Orgánica 1/1996 era la 8.ª de
     // 9 resultados). Se pide el máximo que admite la API (50).
     const r = await buscarNormas({ numero_oficial: numero[1], limite: 50 });
     if (r.length) {
-      const { elegido, alternativas } = elegirPorNumeroOficial(nombre, r);
+      const { elegido, alternativas } = elegirPorNumeroOficial(local, r);
       const ficha = await fichaNorma(elegido.id);
       const res = { ...ficha, origen: `búsqueda por número oficial ${numero[1]}` };
       // Regla 4: si tras rango y título siguen empatadas varias normas, no se
@@ -821,7 +881,7 @@ async function resolverNorma(nombre) {
       return res;
     }
   }
-  const atajo = buscarAtajo(nombre);
+  const atajo = buscarAtajo(local);
   if (atajo) {
     try {
       const ficha = await fichaNorma(atajo.id);
@@ -832,8 +892,19 @@ async function resolverNorma(nombre) {
   }
   const limpio = String(nombre).replace(/^(de\s+l[ao]s?\s+|del\s+|de\s+)/i, '').trim();
   if (limpio.length > 3 && !_TIPOS_NORMA_GENERICOS.has(norm(limpio)) && _PISTA_TIPO_NORMA_RE.test(limpio)) {
-    const r = await buscarNormas({ titulo: limpio, limite: 5 });
-    if (r.length) return { ...(await fichaNorma(r[0].id)), origen: 'búsqueda por título' };
+    const fecha = RE_CITA_POR_FECHA.exec(limpio);
+    const anclada = Boolean(fecha) && RE_PREAMBULO_CITA.test(limpio.slice(0, fecha.index));
+    const resto = fecha ? limpio.slice(fecha.index + fecha[0].length) : '';
+    let elegida = null;
+    if (fecha && (anclada || resto.trim())) {
+      const consulta = limpio.slice(anclada ? fecha.index : 0, fecha.index + fecha[0].length).replace(/\bdel(?=\s+\d{4}$)/i, 'de');
+      const enContexto = contexto ? RE_CITA_POR_FECHA.exec(contexto) : null;
+      const local = enContexto ? contexto.slice(enContexto.index + enContexto[0].length) : resto;
+      elegida = await resolverNormaPorFecha(consulta, local, anclada);
+    } else {
+      elegida = (await buscarNormas({ titulo: limpio, limite: 5 }))[0];
+    }
+    if (elegida) return { ...(await fichaNorma(elegida.id)), origen: 'búsqueda por título' };
   }
   return null;
 }
@@ -2157,9 +2228,10 @@ const RE_NORMA_SUELTA =
 // nunca, porque no encaja en RE_ARTICULO (no lleva "art. N" delante) ni en
 // RE_NORMA_SUELTA (no lleva "N/AAAA"). Es el único patrón que hace resoluble una
 // norma vía verificarCitaEuskadi. El contexto tras la fecha (lookahead, como en
-// RE_ARTICULO) se guarda aparte para desambiguar cuando varios departamentos
-// publican una norma del mismo tipo el mismo día — la etiqueta que se muestra al
-// usuario se queda solo con la fecha.
+// RE_ARTICULO) se guarda aparte (`contexto`) para desambiguar cuando varios
+// departamentos publican una norma del mismo tipo el mismo día — la cita que se
+// muestra y la que se busca se quedan solo con la fecha: el contexto es texto del
+// escrito y no sale nunca en una petición ni en la salida.
 const RE_NORMA_POR_FECHA = new RegExp(
   '\\b((?:Orden|Resoluci[óo]n|Decreto(?:\\s+Legislativo)?|Ley(?:\\s+Foral)?)\\s+de\\s+\\d{1,2}\\s+de\\s+[a-záéíóúñ]+\\s+de\\s+\\d{4})\\b' +
     '(?=([^;.()\\n]{0,100}))',
@@ -2232,6 +2304,52 @@ function limpiarHint(s) {
     .slice(0, 70);
 }
 
+// Fuga corregida el 27/11/2026: tras «art. N de» va el nombre de la norma... y lo
+// que el escrito diga después. Solo el nombre puede salir en una petición o en la
+// salida; sin un delimitador fiable, se avanza mientras las palabras parezcan parte
+// de un título y se para en la primera de prosa.
+const _TIPO_EN_NOMBRE = new Set(['ley', 'leyes', 'decreto', 'real', 'reglamento', 'orden', 'circular', 'resolucion', 'instruccion', 'codigo', 'estatuto', 'convenio', 'constitucion', 'directiva', 'decision', 'carta', 'texto', 'regulation', 'directive']);
+const _PREAMBULO_NOMBRE = new Set(['el', 'la', 'citado', 'citada', 'referido', 'referida', 'mencionado', 'mencionada', 'indicado', 'indicada', 'expresado', 'expresada', 'antedicho', 'antedicha', 'mismo', 'misma', 'propio', 'propia', 'vigente', 'actual', 'nuevo', 'nueva', 'anterior', 'derogado', 'derogada']);
+const _ENLACE_NOMBRE = new Set(['de', 'del', 'la', 'las', 'los', 'el', 'y', 'e', 'sobre']);
+const _CALIFICATIVO_NOMBRE = new Set(['ley', 'decreto', 'decreto-ley', 'real', 'organica', 'foral', 'legislativo', 'legislativa', 'general', 'texto', 'refundido', 'delegado', 'delegada', 'ejecucion', 'magna', 'autonomia']);
+const _TRATAMIENTO = new Set(['don', 'dona', 'd', 'dª', 'sr', 'sra']);
+
+/** Parte inicial de `hint` que parece el nombre de la norma. */
+function nombreDeNorma(hint) {
+  const palabras = String(hint || '').split(' ').filter(Boolean);
+  const nucleo = palabras.map((w) => w.replace(/^[«"“'‘[]+|[»"”'’\],:]+$/g, ''));
+  const n = nucleo.map(norm);
+  // Nombres usuales de la tabla de atajos, que pueden ir en minúsculas ("Código civil").
+  const usuales = [...ATAJOS.flatMap((a) => a.nombres), ...ATAJOS_UE.flatMap((a) => a.siglas)].map((x) => norm(x).split(' '));
+  const largoUsual = (i) => Math.max(0, ...usuales.filter((u) => u.every((w, j) => n[i + j] === w)).map((u) => u.length));
+  let i = 0;
+  while (i < n.length - 1 && _PREAMBULO_NOMBRE.has(n[i])) i++;
+  let fin = i + Math.max(1, largoUsual(i)); // la primera palabra siempre
+  const cabeza = n[i] || '';
+  const seguir = _TIPO_EN_NOMBRE.has(cabeza) || /^\p{Lu}/u.test(nucleo[i] || '') || largoUsual(i) > 0;
+  while (seguir && fin < n.length) {
+    const w = n[fin];
+    const usual = largoUsual(fin);
+    if (_TRATAMIENTO.has(w)) break;
+    if (usual) fin += usual;
+    else if (/^\p{Lu}/u.test(nucleo[fin]) || /^\d+\/\d+(?:\/\p{L}+)?$/u.test(w) || _ENLACE_NOMBRE.has(w) || _CALIFICATIVO_NOMBRE.has(w)) fin++;
+    else if (/^\d{4}$/.test(w) && /^del?$/.test(n[fin - 1])) fin++; // "... de 1881"
+    else if (/^\d{1,4}$/.test(w) && fin === i + 1) fin++; // "Convenio 158"
+    else if (/^\d{1,2}$/.test(w) && n[fin + 1] === 'de' && MESES_ES[n[fin + 2]]) fin += 3; // "de 1 de octubre"
+    else break;
+  }
+  while (fin > i + 1 && _ENLACE_NOMBRE.has(n[fin - 1])) fin--;
+  // "ley gallega 9/2007": el número, si va pegado al tipo, es parte del nombre.
+  const numero = n.findIndex((w, k) => k > i && k <= i + 3 && /^\d+\/\d{4}$/.test(w));
+  if (seguir && numero >= fin) fin = numero + 1;
+  return palabras.slice(0, fin).join(' ').replace(/[,:]+$/, '');
+}
+
+const RE_HINT_POR_FECHA = new RegExp(
+  `^(?:(?:citad|referid|mencionad|indicad|expresad|antedich)[oa]\\s+)?(${CITA_POR_FECHA})\\b`,
+  'i'
+);
+
 function extraerCitas(texto) {
   // Un salto de línea SIMPLE (ajuste de línea de un escrito pegado) no separa
   // citas: "arts. 1902 y 1903⏎    del Código Civil" es una sola. Como los
@@ -2257,10 +2375,16 @@ function extraerCitas(texto) {
       numeros.push(mm[1].replace(/\s+/g, ' ').trim());
       resto = resto.slice(mm[0].length);
     }
-    const hint = limpiarHint(resto);
+    // La norma es solo su nombre (si se cita por fecha, hasta la fecha); el resto
+    // queda como contexto local.
+    const completo = limpiarHint(resto);
+    const porFecha = RE_HINT_POR_FECHA.exec(completo);
+    const hint = porFecha ? porFecha[1] : nombreDeNorma(completo);
+    const contexto = hint === completo ? undefined : completo;
 
     for (const articulo of numeros) {
-      const clave = `A|${norm(articulo)}|${norm(hint)}`;
+      // Si lo recortado lleva fecha o número, puede ser otra norma: no se agrupa.
+      const clave = `A|${norm(articulo)}|${norm(contexto && (porFecha || /\d/.test(contexto)) ? contexto : hint)}`;
       if (vistos.has(clave)) continue;
       vistos.add(clave);
       citas.push({
@@ -2268,6 +2392,7 @@ function extraerCitas(texto) {
         cita: `art. ${articulo}${hint ? ' ' + hint : ''}`,
         articulo,
         norma_texto: hint,
+        ...(contexto ? { contexto } : {}),
       });
     }
   }
@@ -2296,7 +2421,7 @@ function extraerCitas(texto) {
     if (vistos.has(clave)) continue;
     vistos.add(clave);
     const contexto = (etiqueta + ' ' + (m[2] || '')).slice(0, 160).trim();
-    citas.push({ tipo: 'norma', cita: etiqueta, numero_oficial: contexto });
+    citas.push({ tipo: 'norma', cita: etiqueta, numero_oficial: etiqueta, contexto });
   }
   return citas;
 }
@@ -2315,8 +2440,8 @@ function estadoBaseNorma(ficha) {
   return null;
 }
 
-async function verificarCita(nombreNorma, articulo) {
-  const ficha = await resolverNorma(nombreNorma);
+async function verificarCita(nombreNorma, articulo, contexto) {
+  const ficha = await resolverNorma(nombreNorma, contexto);
   if (!ficha) {
     return {
       estado: 'NO_RESUELTA',
@@ -2398,8 +2523,8 @@ function fechaISO(dia, mes, anio) {
 }
 
 /**
- * Busca, en el mes de la disposición y en el siguiente (por si la publicación
- * en el BOPV se retrasó respecto a la fecha de la norma), el acto cuya
+ * Busca, en el mes de la disposición y, si allí no hay ninguno, en el siguiente
+ * (por si la publicación en el BOPV se retrasó), el acto cuya
  * `fecha_disposicion` coincide exactamente con la fecha citada. Si hay varias
  * el mismo día, afina por tipo de norma (Orden/Resolución/Decreto/Ley) si la
  * cita lo menciona.
@@ -2433,6 +2558,11 @@ async function resolverNormaEuskadi(nombreNorma) {
   const fecha = extraerFechaLarga(nombreNorma);
   if (!fecha) return null;
   const objetivo = fechaISO(fecha.dia, fecha.mes, fecha.anio);
+  // Lo citado además de la fecha: se compara con los títulos en local.
+  const sinFecha = (t) => {
+    const s = String(t || '');
+    return s.replace(RE_CITA_POR_FECHA.test(s) ? RE_CITA_POR_FECHA : RE_FECHA_LARGA, ' ');
+  };
   const tipoMatch = /\b(orden|resoluci[óo]n|decreto\s+legislativo|decreto|ley)\b/i.exec(nombreNorma);
 
   for (let i = 0; i < 2; i++) {
@@ -2455,24 +2585,23 @@ async function resolverNormaEuskadi(nombreNorma) {
       const fino = coincidencias.filter((c) => norm(c.rango).includes(tipoNorm));
       if (fino.length) coincidencias = fino;
     }
-    // Varias del mismo día y tipo (frecuente: distintos departamentos publican el
-    // mismo día): nos quedamos con la que más palabras significativas comparte con
-    // la cita completa (título, órgano...), no con la primera que llegue.
-    if (coincidencias.length > 1) {
-      coincidencias.sort((x, y) => solapamientoPalabras(nombreNorma, y.titulo) - solapamientoPalabras(nombreNorma, x.titulo));
-    }
-    if (coincidencias.length) return coincidencias[0];
+    // Coincidir en la fecha no basta (frecuente: varios departamentos publican el
+    // mismo día): si la cita dice algo más, el título tiene que compartirlo; nunca
+    // se devuelve la primera que llegue. Y si en este mes las hay y no se distingue
+    // cuál, no se busca otra en el siguiente.
+    if (coincidencias.length) return elegirSinDuda(sinFecha(nombreNorma), coincidencias, (c) => sinFecha(c.titulo));
   }
   return null;
 }
 
-async function verificarCitaEuskadi(nombreNorma, articulo) {
-  const acto = await resolverNormaEuskadi(nombreNorma);
+async function verificarCitaEuskadi(nombreNorma, articulo, contexto) {
+  // El BOPV solo se pide por año y mes: el contexto se compara aquí, en local.
+  const acto = await resolverNormaEuskadi(contexto || nombreNorma);
   if (!acto) {
     return {
       fuente: 'Open Data Euskadi · BOPV (Gobierno Vasco)',
       estado: 'NO_RESUELTA',
-      detalle: `No he localizado ninguna disposición del BOPV cuya fecha de disposición corresponda a "${nombreNorma}". O no es del País Vasco, o la fecha citada no coincide, o se publicó más de un mes después de firmarse.`,
+      detalle: `No he localizado sin duda ninguna disposición del BOPV que corresponda a "${nombreNorma}". O no es del País Vasco, o la fecha citada no coincide, o se publicó más de un mes después de firmarse, o hay disposiciones de esa fecha pero no se puede saber cuál es: indica el órgano y la materia.`,
     };
   }
   const ficha = await textoNormativaEuskadi(acto.id);
@@ -2529,7 +2658,7 @@ async function verificarCitaEuskadi(nombreNorma, articulo) {
  * resultado lleva su propio `fuente` — nunca se etiqueta como BOE lo que
  * vino de Euskadi, ni al revés (regla 7 de CLAUDE.md).
  */
-async function verificarCitaMultifuente(nombreNorma, articulo) {
+async function verificarCitaMultifuente(nombreNorma, articulo, contexto) {
   // Un acto de la UE no está en el BOE consolidado ni en el BOPV: va directo a CELLAR.
   if (esCitaUE(nombreNorma)) {
     try {
@@ -2541,10 +2670,10 @@ async function verificarCitaMultifuente(nombreNorma, articulo) {
       return { fuente: FUENTE_UE, estado: 'NO_RESUELTA', detalle: `"${nombreNorma}" es un acto de la Unión Europea y la consulta de normativa europea no está disponible aquí.` };
     }
   }
-  const rBoe = await verificarCita(nombreNorma, articulo);
+  const rBoe = await verificarCita(nombreNorma, articulo, contexto);
   if (rBoe.estado !== 'NO_RESUELTA') return { fuente: 'BOE · legislación consolidada', ...rBoe };
 
-  const rEuskadi = await verificarCitaEuskadi(nombreNorma, articulo);
+  const rEuskadi = await verificarCitaEuskadi(nombreNorma, articulo, contexto);
   if (rEuskadi.estado !== 'NO_RESUELTA') return rEuskadi;
 
   return {
@@ -2567,8 +2696,8 @@ async function verificarEscrito(texto, { maximo = 25, incluirTexto = false } = {
     try {
       const r =
         c.tipo === 'articulo'
-          ? await verificarCitaMultifuente(c.norma_texto || '', c.articulo)
-          : await verificarCitaMultifuente(c.numero_oficial, null);
+          ? await verificarCitaMultifuente(c.norma_texto || '', c.articulo, c.contexto)
+          : await verificarCitaMultifuente(c.numero_oficial, null, c.contexto);
       if (!incluirTexto) delete r.texto;
       resultados.push({ cita: c.cita, ...r });
     } catch (e) {
