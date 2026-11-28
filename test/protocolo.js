@@ -161,6 +161,10 @@ async function clienteSinApps() {
   ok(/boe_borme_\*/.test(init.result.instructions) && /nunca busques ni recopiles información sobre personas físicas/.test(init.result.instructions), '1.6.0: las instrucciones presentan el BORME como fuente aparte y prohíben buscar personas');
   const bormeMal = await pedir('tools/call', { name: 'boe_borme_texto', arguments: { id: 'BORME-A-2026-200-01' } });
   ok(bormeMal.result.isError === true && /denominación/.test(JSON.parse(bormeMal.result.content[0].text).error), '1.6.0: boe_borme_texto no devuelve un documento de provincia entero sin denominación');
+  // 28/11/2026: Claude Desktop dio un resumen del art. 34 ET como si fuera «el texto».
+  const deTexto = ['boe_texto_articulo', 'ue_texto_articulo'].map((n) => tl.result.tools.find((t) => t.name === n));
+  ok(deTexto.every((t) => t && /palabra por palabra y completo; si lo resumes, dilo/.test(t.description)), 'las herramientas de texto piden reproducirlo literal o decir que es un resumen');
+  ok(/TEXTO DE UN ARTÍCULO: .*palabra por palabra y completo .*di que es un resumen y no lo presentes como el texto/.test(init.result.instructions), 'las instrucciones piden citar literal o decir que es un resumen');
   const malas = tl.result.tools.filter((t) => !t.description || !t.inputSchema || t.inputSchema.type !== 'object');
   ok(malas.length === 0, 'todas tienen descripción y esquema de entrada válido');
 
