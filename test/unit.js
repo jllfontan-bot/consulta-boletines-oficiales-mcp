@@ -268,6 +268,64 @@ console.log('\n8e) Conectores "y por la", "y a la", "y en la" sin coma (14/10/20
   mantiene('Orden 1/2099, por la que se crea un fichero y por la que se deroga');
 }
 
+console.log('\n8c) Búsqueda por título y número oficial: con dudas no se elige (27/11/2026). Datos inventados.');
+{
+  const n = (id, titulo, rango = 'Ley', agotada = false) => ({ id, titulo, rango, vigencia_agotada: agotada });
+  const elige = (nombre, c) => { const r = m.elegirPorTitulo(nombre, c); return r.elegido ? r.elegido.id : `duda:${r.alternativas.map((x) => x.id).join(',')}`; };
+  const sequia = n('S', 'Ley 1/2049, de 6 de marzo, de medidas por la sequía que modifica el texto refundido de la Ley de Glaciares, aprobado por Real Decreto Legislativo 1/2041, de 20 de julio.');
+  const trlg = n('T', 'Real Decreto Legislativo 1/2041, de 20 de julio, por el que se aprueba el texto refundido de la Ley de Glaciares.', 'Real Decreto Legislativo');
+  ok(elige('Ley de Glaciares', [sequia, trlg]) === 'T', 'no la primera (que solo la menciona): la que aprueba su texto refundido');
+  ok(elige('la Ley de Glaciares', [sequia, trlg]) === 'T', 'con artículo delante');
+  ok(elige('Ley de Glaciares', [sequia]) === 'duda:S', 'un único resultado que solo la menciona: duda');
+  ok(elige('Ley de Dunas', [n('A', 'Decreto Legislativo 1/2047, de 20 de junio, del Gobierno de Prueba, por el que se aprueba el texto refundido de la Ley de Dunas de Prueba.')]) === 'duda:A', 'una norma «... de <territorio>» no es «la Ley de Dunas»');
+  const anexo = n('X', 'Real Decreto 1954/2042, de 30 de julio, por el que se aprueba el anexo cuarto del Reglamento Cartográfico.');
+  ok(elige('Reglamento Cartográfico', [anexo]) === 'duda:X', 'un anexo del reglamento no es el reglamento');
+  const reg = n('R', 'Decreto de 14 de febrero de 2047 por el que se aprueba con carácter definitivo el Reglamento Cartográfico.', 'Decreto');
+  ok(elige('Reglamento Cartográfico', [anexo, reg]) === 'R', 'la que lo aprueba, aunque no sea la más reciente');
+  ok(elige('Reglamento Cartográfico', [reg, { ...reg, id: 'R2' }]) === 'duda:R,R2', 'dos que lo aprueban: duda');
+  const vieja = n('V', 'Real Decreto Legislativo 2/2038, de 20 de junio, por el que se aprueba el texto refundido de la Ley de Dunas.', 'Real Decreto Legislativo', true);
+  const nueva = n('N', 'Real Decreto Legislativo 7/2045, de 30 de octubre, por el que se aprueba el texto refundido de la Ley de Dunas y Marismas.', 'Real Decreto Legislativo');
+  ok(elige('Ley de Dunas', [nueva, vieja]) === 'duda:V,N', 'la única exacta está agotada y hay otra: duda');
+  ok(elige('Ley de Dunas', [vieja]) === 'V', 'agotada pero sin otra: se resuelve');
+  ok(elige('Ley de Dunas', [trlg, ...Array.from({ length: 49 }, (_, i) => n('m' + i, 'Orden que cita la Ley de Dunas.')), ]).startsWith('duda:'), 'lista cortada en 50: no hay certeza');
+  ok(elige('Ley del Pergamino', [n('P', 'Ley del Pergamino de 28 de mayo de 2042.')]) === 'P', 'nombre seguido solo de la fecha');
+  ok(elige('Ley de Veleros', [n('L', 'Ley 29/2045, de 2 de agosto, de Veleros.')]) === 'L', '«Ley N/AAAA, de ..., de Veleros»');
+  ok(elige('Estatuto del cartógrafo', [n('D', 'Real Decreto 197/2049, de 23 de febrero, por el que se desarrolla el Estatuto del Cartógrafo.'), n('E', 'Ley 20/2047, de 11 de julio, del Estatuto del cartógrafo.')]) === 'E', 'la ley del estatuto, no su desarrollo');
+  ok(elige('Ley 99/2049', [trlg, n('M', 'Orden que desarrolla la Ley 99/2049.')]) === 'duda:', 'número que ningún título lleva como propio: ni elegida ni alternativas');
+
+  const c = [n('L1', 'Ley 1/2046, de 27 de junio, de Prueba autonómica.'), n('LO', 'Ley Orgánica 1/2046, de 15 de enero, de Prueba.', 'Ley Orgánica')];
+  ok(m.elegirPorNumeroOficial('Ley Orgánica 1/2046', c).elegido.id === 'LO', 'la cita con rango elige la orgánica');
+  const rdl = [n('RD', 'Real Decreto 5/2046, de 1 de enero.', 'Real Decreto'), n('DL', 'Real Decreto-ley 5/2046, de 2 de enero.', 'Real Decreto-ley')];
+  ok(m.elegirPorNumeroOficial('Real Decreto ley 5/2046', rdl).elegido.id === 'DL', '«Real Decreto ley» sin guion no es un «Real Decreto»');
+
+  const mismo = [
+    n('M', 'Ley 11/2046, de 7 de enero, de Dunas.'),
+    n('A', 'Ley 1/2046, de 20 de junio, de Faros, que modifica la Ley 1/2046, de 7 de enero.'),
+    n('B', 'Ley 1/2046, de 7 de enero, de Puertos.'),
+    n('D', 'Decreto 1/2046, de 3 de mayo, de Muelles.', 'Decreto'),
+  ];
+  const porFecha = (t, c = mismo) => { const r = m.elegirPorNumeroOficial(t, c); return r.elegido ? [r.elegido, ...r.alternativas].map((x) => x.id).join() : `duda:${r.alternativas.map((x) => x.id).join()}`; };
+  ok(porFecha('Ley 1/2046, de 7 de enero') === 'B', `la fecha tras el número desempata (ni 11/2046 ni la que solo menciona esa fecha): ${porFecha('Ley 1/2046, de 7 de enero')}`);
+  ok(porFecha('Ley 1/2046 de 07 de Enero de 2046') === 'B', 'sin coma, con cero y con año');
+  ok(porFecha('Ley 1/2046, de 8 de enero') === 'duda:M,A,B,D', 'fecha que ninguna lleva: no se elige');
+  ok(porFecha('Ley 1/2046, de 3 de mayo') === 'duda:D,M,A,B', 'la de esa fecha es de otro rango: no se elige y va delante');
+  ok(porFecha('Ley 1/2046, de 8 de enero', [mismo[2]]) === 'duda:B', 'una sola candidata con otra fecha: tampoco');
+  ok(porFecha('Ley 1/2046, de 7 de enero', [mismo[2], { ...mismo[2], id: 'B2' }]) === 'B,B2', 'dos con esa fecha: empate solo entre ellas');
+  ok(porFecha('Decreto 1/2046, de 3 de mayo', [{ ...mismo[3], titulo: 'Decreto 1/2046, de 3 mayo, de Muelles.' }]) === 'D', 'título sin el segundo «de»');
+
+  const cita = (t) => m.extraerCitas(t).filter((x) => x.tipo === 'norma');
+  const etiquetas = (t) => cita(t).map((x) => x.norma_texto).join('|');
+  ok(etiquetas('La Ley 1/2046, de 7 de enero, de Puertos que invoca Persona Inventada.') === 'Ley 1/2046, de 7 de enero', 'la cita suelta añade solo la fecha');
+  ok(etiquetas('La Ley 1/2046 de 7 de enero de 2046 y otras.') === 'Ley 1/2046 de 7 de enero de 2046', 'con año');
+  ok(etiquetas('La Ley 1/2046, de 10 días de plazo.') === 'Ley 1/2046', '«de 10 días» no es una fecha');
+  ok(etiquetas('La Ley 1/2046. De 7 de enero a marzo.') === 'Ley 1/2046' && etiquetas('La Ley 1/2046,\n\nde 7 de enero') === 'Ley 1/2046', 'ni lo de otra frase o párrafo');
+  ok(etiquetas('La Ley 1/2046 y la Ley 1/2046, de 7 de enero, y la Ley 1/2046.') === 'Ley 1/2046, de 7 de enero', 'repetida con y sin fecha: una, con fecha');
+  ok(etiquetas('La Ley 1/2046, de 7 de enero, y la Ley 1/2046, de 20 de junio.') === 'Ley 1/2046, de 7 de enero|Ley 1/2046, de 20 de junio', 'dos fechas: dos citas');
+  const sueltas = cita('Según la Ley Orgánica 1/2046 y la Ley 1/2046, procede.');
+  ok(sueltas.map((x) => x.norma_texto).join('|') === 'Ley Orgánica 1/2046|Ley 1/2046', `la cita suelta conserva el rango y no se funden (${sueltas.map((x) => x.norma_texto).join('|')})`);
+  ok(sueltas.every((x) => x.numero_oficial === '1/2046' && !x.contexto), 'y no lleva nada más del escrito');
+}
+
 console.log('\n8b) Elección por número oficial: rango específico y título (B12, 19/11/2026)');
 {
   // Datos reales devueltos por la API el 19/11/2026 (orden: fecha desc).

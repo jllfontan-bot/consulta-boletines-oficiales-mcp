@@ -761,6 +761,28 @@ const _TIPOS_NORMA_GENERICOS = new Set([
 // escrito que una cita real, y no vale la pena el riesgo.
 const _PISTA_TIPO_NORMA_RE = /\b(ley|decreto|reglamento|orden|circular|resoluci[oó]n|instrucci[oó]n|c[oó]digo|estatuto|convenio|constituci[oó]n|directiva|carta\s+magna)\b/i;
 
+// "Real Decreto-ley", "Real Decreto ley": la misma cosa al comparar rangos.
+const sinGuiones = (t) => norm(t).replace(/[-\s]+/g, ' ');
+
+// Rangos que no se pueden sustituir por otro más corto: quien cita una "Ley
+// Orgánica" no cita una "Ley" con el mismo número.
+function rangoEspecificoCitado(texto, numero) {
+  const r = new RegExp(`\\b(ley organica|real decreto ley|real decreto legislativo) (?:(?:n|num|numero)[.º°]* )?${numero}(?!\\d)`);
+  const m = r.exec(sinGuiones(texto));
+  return m ? m[1] : null;
+}
+
+// La fecha que va justo detrás del número ("Ley 1/2000, de 7 de enero") es parte
+// de la cita: "7 de enero", o null. Se compara siempre en local.
+function fechaTrasNumero(texto, numero) {
+  const t = norm(texto);
+  const i = t.search(new RegExp(`(?<!\\d)${numero}(?!\\d)`));
+  if (i < 0) return null;
+  // El segundo "de" es opcional: hay títulos del BOE sin él ("de 29 junio").
+  const f = /^ ?,? ?de (\d{1,2})[.º°]* (?:de )?([a-z]+)/.exec(t.slice(i + numero.length));
+  return f && MESES_ES[f[2]] ? `${Number(f[1])} de ${f[2] === 'setiembre' ? 'septiembre' : f[2]}` : null;
+}
+
 /**
  * Elige, entre las normas que comparten un número oficial ("3/2018"), la que
  * pide el texto del usuario. Función pura (sin red), probada en test/unit.js.
@@ -774,22 +796,37 @@ const _PISTA_TIPO_NORMA_RE = /\b(ley|decreto|reglamento|orden|circular|resoluci[
  * solapamiento de palabras entre el nombre pedido y el título ("Ley 9/2007 de
  * subvenciones de Galicia" -> la que dice "subvenciones de Galicia").
  *
+ * Con fecha tras el número (27/11/2026), después del rango solo quedan las que la
+ * llevan tras ese número en su título; si no queda ninguna, no se elige.
+ *
  * @param {string} nombre texto del usuario
  * @param {Array<{id:string,titulo:string,rango:string}>} candidatos orden por fecha desc
- * @returns {{elegido: object, alternativas: object[]}} alternativas = empatadas con el elegido
+ * @returns {{elegido: object|null, alternativas: object[], fecha: string|null}} alternativas = empatadas
+ *   con el elegido; sin elegido (la fecha citada no cuadra), todas las candidatas
  */
 function elegirPorNumeroOficial(nombre, candidatos) {
-  const nombreNorm = norm(nombre);
+  const nombreNorm = sinGuiones(nombre);
   let pool = candidatos;
-  const porRango = candidatos.filter((x) => x.rango && nombreNorm.includes(norm(x.rango)));
+  const porRango = candidatos.filter((x) => x.rango && nombreNorm.includes(sinGuiones(x.rango)));
   if (porRango.length) {
-    const maxLen = Math.max(...porRango.map((x) => norm(x.rango).length));
-    pool = porRango.filter((x) => norm(x.rango).length === maxLen);
+    const maxLen = Math.max(...porRango.map((x) => sinGuiones(x.rango).length));
+    pool = porRango.filter((x) => sinGuiones(x.rango).length === maxLen);
+  }
+  const numero = /\d+\/\d{4}/.exec(nombre);
+  const fecha = numero ? fechaTrasNumero(nombre, numero[0]) : null;
+  if (fecha) {
+    const conFecha = (x) => fechaTrasNumero(x.titulo || '', numero[0]) === fecha;
+    const coinciden = pool.filter(conFecha);
+    // Las de esa fecha con otro rango van delante: quizá el rango citado es el erróneo.
+    if (!coinciden.length) {
+      return { elegido: null, alternativas: [...candidatos.filter(conFecha), ...candidatos.filter((x) => !conFecha(x))], fecha };
+    }
+    pool = coinciden;
   }
   const puntos = pool.map((x) => solapamientoPalabras(nombre, x.titulo || ''));
   const mejor = Math.max(...puntos);
   const empatadas = pool.filter((_, i) => puntos[i] === mejor);
-  return { elegido: empatadas[0], alternativas: empatadas.slice(1) };
+  return { elegido: empatadas[0], alternativas: empatadas.slice(1), fecha };
 }
 
 // Citas por fecha ("Orden de 4 de mayo de 2009"). Fuga corregida el 27/11/2026: lo
@@ -844,7 +881,77 @@ async function resolverNormaPorFecha(consulta, resto, anclada) {
   return elegirSinDuda(resto, candidatas, (x) => String(x.titulo || '').replace(RE_CITA_POR_FECHA, ' '));
 }
 
+// Cuántas candidatas se piden por título y cuántas se enseñan cuando hay duda.
+const LIMITE_TITULO = 50;
+const MAX_ALTERNATIVAS = 10;
+const _IDENTIFICACION_TITULO_RE =
+  /^(real decreto legislativo|real decreto-ley|real decreto|decreto foral legislativo|decreto legislativo|decreto foral|decreto-ley|decreto|ley organica|ley foral|ley|orden|resolucion|instruccion|circular)(?: [a-z0-9/-]*\d+\/\d{4})?,? de \d{1,2} de [a-z]+(?:,? (?:de )?\d{4})?,? (.*)$/;
+
 /**
+ * ¿El título dice que la norma ES la pedida (así se llama, o es la que la
+ * aprueba)? Mencionarla, modificarla, desarrollarla o llamarse parecido ("...de
+ * Montes de Aragón", "el anexo cuarto del Reglamento Notarial") no cuenta.
+ */
+function seLlama(titulo, pedido) {
+  const t = norm(titulo).replace(/\.$/, '');
+  if (t === pedido) return true;
+  // "Ley del Notariado de 28 de mayo de 1862", "Orden ABC/1/2015, de 2 de enero, ..."
+  if (t.startsWith(pedido) && /^,? de \d{1,2} de [a-z]+/.test(t.slice(pedido.length))) return true;
+  const m = _IDENTIFICACION_TITULO_RE.exec(t);
+  if (!m) return false;
+  const [, rango, resto] = m;
+  const nombres = [];
+  if (/^del? /.test(resto)) {
+    nombres.push(`${rango} ${resto}`); // "Ley 29/1985, de 2 de agosto, de Aguas"
+    const suelto = resto.replace(/^(?:del|de la|de) /, ''); // "..., del Estatuto del trabajo autónomo"
+    if (/^(?:estatuto|reglamento|codigo|texto refundido) /.test(suelto)) nombres.push(suelto);
+  }
+  const aprueba = /^por (?:el|la) que se (?:aprueba|publica)(?:,? con caracter definitivo,?)?(?: el| la)? (.+)$/.exec(resto);
+  if (aprueba) nombres.push(aprueba[1], aprueba[1].replace(/^texto (?:refundido|articulado) (?:de la|del|de) /, ''));
+  return nombres.includes(pedido);
+}
+
+/**
+ * Elige entre los resultados de una búsqueda por título. Función pura, probada
+ * en test/unit.js. Antes se cogía el primero (el más reciente): "Ley de Aguas"
+ * daba una ley sobre la sequía y "Ley de Montes" una norma de Aragón (27/11/2026).
+ * Solo elige si una única candidata se llama así; si esa tiene la vigencia
+ * agotada y hay otras, o la lista viene cortada, tampoco.
+ * @returns {{elegido: object|null, alternativas: object[]}} sin elegido, alternativas = las que hay que mirar
+ */
+function elegirPorTitulo(nombre, candidatos) {
+  const pedido = norm(nombre).replace(/^(?:el|la) /, '').replace(/[\s.,:;]+$/, '');
+  const exactas = candidatos.filter((x) => seLlama(x.titulo || '', pedido));
+  const unica = exactas.length === 1 && candidatos.length < LIMITE_TITULO && !(exactas[0].vigencia_agotada && candidatos.length > 1);
+  if (unica) return { elegido: exactas[0], alternativas: [] };
+  // Un nombre con número que ningún título lleva como propio solo está mencionado.
+  if (!exactas.length && /\d+\/\d{4}/.test(pedido)) return { elegido: null, alternativas: [] };
+  return { elegido: null, alternativas: [...exactas, ...candidatos.filter((x) => !exactas.includes(x))] };
+}
+
+const resumenCandidata = (x) => ({
+  id: x.id, titulo: x.titulo, rango: x.rango, fecha_publicacion: x.fecha_publicacion,
+  vigencia_agotada: x.vigencia_agotada, url: x.url, eli: x.eli,
+});
+
+/** Resultado de resolverNorma cuando hay candidatas pero ninguna se puede dar por la citada: sin `id`. */
+function sinElegir(origen, candidatas, motivo) {
+  const total = candidatas.length;
+  return {
+    ambigua: true,
+    origen,
+    total_coincidencias: total,
+    alternativas: candidatas.slice(0, MAX_ALTERNATIVAS).map(resumenCandidata),
+    aviso_ambiguedad:
+      `${motivo} No elijo ninguna: indica el rango, el número y año, la fecha o el identificador BOE.` +
+      (total > MAX_ALTERNATIVAS ? ` Se listan ${MAX_ALTERNATIVAS} de ${total}${total >= LIMITE_TITULO ? ' (puede haber más)' : ''}.` : ''),
+  };
+}
+
+/**
+ * Con duda no hay `id`: el resultado lleva `ambigua: true` y `alternativas`.
+ * (Por número oficial, un empate sí devuelve ficha -la más reciente- además de
+ * `ambigua`; verificarCita tampoco la da por buena.)
  * @param {string} nombre lo citado: lo único que puede ir en la búsqueda por título
  * @param {string} [contexto] texto del escrito alrededor de la cita: se mira en
  *   local (número oficial, atajo, desempate); nunca se envía como texto.
@@ -866,14 +973,25 @@ async function resolverNorma(nombre, contexto) {
     // 9 resultados). Se pide el máximo que admite la API (50).
     const r = await buscarNormas({ numero_oficial: numero[1], limite: 50 });
     if (r.length) {
-      const { elegido, alternativas } = elegirPorNumeroOficial(local, r);
+      const rango = rangoEspecificoCitado(local, numero[1]);
+      if (rango && !r.some((x) => sinGuiones(x.rango) === rango)) {
+        return sinElegir(`búsqueda por número oficial ${numero[1]}`, r,
+          `Hay normas con el número oficial ${numero[1]}, pero ninguna de las halladas tiene el rango citado («${rango}»).`);
+      }
+      const { elegido, alternativas, fecha } = elegirPorNumeroOficial(local, r);
+      const origen = `búsqueda por número oficial ${numero[1]}${fecha ? ` y fecha (${fecha})` : ''}`;
+      if (!elegido) {
+        return sinElegir(origen, alternativas,
+          `Hay normas con el número oficial ${numero[1]}, pero ninguna del rango citado figura con la fecha «${fecha}» en su título: comprueba la cita.`);
+      }
       const ficha = await fichaNorma(elegido.id);
-      const res = { ...ficha, origen: `búsqueda por número oficial ${numero[1]}` };
+      const res = { ...ficha, origen };
       // Regla 4: si tras rango y título siguen empatadas varias normas, no se
       // finge certeza -- se dice y se listan las demás.
       if (alternativas.length) {
         res.ambigua = true;
-        res.alternativas = alternativas.map((x) => ({ id: x.id, titulo: x.titulo, rango: x.rango, fecha_publicacion: x.fecha_publicacion }));
+        res.total_coincidencias = alternativas.length + 1;
+        res.alternativas = alternativas.map(resumenCandidata);
         res.aviso_ambiguedad =
           `Hay ${alternativas.length + 1} normas con el número oficial ${numero[1]} que encajan igual con lo pedido; se devuelve la más reciente. ` +
           'Añade el rango completo, el título o la comunidad autónoma para fijar cuál es.';
@@ -902,7 +1020,12 @@ async function resolverNorma(nombre, contexto) {
       const local = enContexto ? contexto.slice(enContexto.index + enContexto[0].length) : resto;
       elegida = await resolverNormaPorFecha(consulta, local, anclada);
     } else {
-      elegida = (await buscarNormas({ titulo: limpio, limite: 5 }))[0];
+      const r = elegirPorTitulo(limpio, await buscarNormas({ titulo: limpio, limite: LIMITE_TITULO }));
+      if (!r.elegido && r.alternativas.length) {
+        return sinElegir('búsqueda por título', r.alternativas,
+          `La búsqueda por título «${limpio}» devuelve ${r.alternativas.length} norma(s) y no se puede saber sin duda cuál es la citada.`);
+      }
+      elegida = r.elegido;
     }
     if (elegida) return { ...(await fichaNorma(elegida.id)), origen: 'búsqueda por título' };
   }
@@ -2223,6 +2346,11 @@ const RE_ENUM = new RegExp(`^\\s*(?:,|;)?\\s*(?:y|e)?\\s*(\\d+${ORDINAL}(?:\\.\\
 const RE_NORMA_SUELTA =
   /\b(Ley\s+Org[áa]nica|Real\s+Decreto[-\s]?ley|Real\s+Decreto\s+Legislativo|Real\s+Decreto|Ley)\s+(\d+\/\d{4})/gi;
 
+// Lo único que se añade a una cita suelta: la fecha pegada a su número. Nada de
+// lo que el escrito diga después.
+const RE_FECHA_DE_CITA =
+  /^[^\S\n]*,?[^\S\n]*de[^\S\n]+\d{1,2}[^\S\n]+de[^\S\n]+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|sep?tiembre|octubre|noviembre|diciembre)(?![a-záéíóúñ])(?:[^\S\n]+del?[^\S\n]+\d{4}(?!\d))?/i;
+
 // Órdenes, Resoluciones y Decretos autonómicos se citan por fecha, no por número
 // oficial ("Orden de 4 de mayo de 2009..."): sin esto, una cita así no se detecta
 // nunca, porque no encaja en RE_ARTICULO (no lleva "art. N" delante) ni en
@@ -2397,12 +2525,23 @@ function extraerCitas(texto) {
     }
   }
 
+  // El rango es parte de la cita: "Ley 1/1996" y "Ley Orgánica 1/1996" son dos normas.
+  // La repetida sin fecha se funde con la fechada; dos fechas distintas son dos citas.
+  const sueltas = new Map();
   RE_NORMA_SUELTA.lastIndex = 0;
   while ((m = RE_NORMA_SUELTA.exec(texto))) {
-    const clave = `N|${norm(m[2])}`;
-    if (vistos.has(clave)) continue;
-    vistos.add(clave);
-    citas.push({ tipo: 'norma', cita: m[0].trim(), numero_oficial: m[2] });
+    const fin = RE_NORMA_SUELTA.lastIndex;
+    const cola = RE_FECHA_DE_CITA.exec(texto.slice(fin, fin + 60));
+    const etiqueta = (m[0] + (cola ? cola[0] : '')).replace(/\s+/g, ' ').trim();
+    const clave = sinGuiones(m[0]);
+    if (!sueltas.has(clave)) sueltas.set(clave, new Map());
+    const porFechaCitada = sueltas.get(clave);
+    const fecha = fechaTrasNumero(etiqueta, m[2]) || '';
+    if (!porFechaCitada.has(fecha)) porFechaCitada.set(fecha, { tipo: 'norma', cita: etiqueta, numero_oficial: m[2], norma_texto: etiqueta });
+  }
+  for (const porFechaCitada of sueltas.values()) {
+    if (porFechaCitada.size > 1) porFechaCitada.delete('');
+    citas.push(...porFechaCitada.values());
   }
 
   RE_NORMA_UE.lastIndex = 0;
@@ -2446,6 +2585,21 @@ async function verificarCita(nombreNorma, articulo, contexto) {
     return {
       estado: 'NO_RESUELTA',
       detalle: `No he localizado ninguna norma consolidada que corresponda a "${nombreNorma}". Puede que no esté consolidada en el BOE (p. ej. normativa autonómica no incluida) o que la referencia sea incorrecta.`,
+    };
+  }
+
+  // Con duda no se da veredicto de vigencia ni texto de ninguna (regla 4).
+  if (ficha.ambigua) {
+    const todas = ficha.id ? [resumenCandidata(ficha), ...ficha.alternativas] : ficha.alternativas;
+    return {
+      estado: 'AMBIGUA',
+      ambigua: true,
+      resuelta_por: ficha.origen,
+      total_coincidencias: ficha.total_coincidencias,
+      alternativas: todas.slice(0, MAX_ALTERNATIVAS),
+      detalle: ficha.id
+        ? `Hay ${ficha.total_coincidencias} normas que encajan igual con "${nombreNorma}" y no elijo ninguna: añade el rango completo, el título o la comunidad autónoma (ver "alternativas").`
+        : `${ficha.aviso_ambiguedad} Ver "alternativas".`,
     };
   }
 
@@ -2671,10 +2825,13 @@ async function verificarCitaMultifuente(nombreNorma, articulo, contexto) {
     }
   }
   const rBoe = await verificarCita(nombreNorma, articulo, contexto);
-  if (rBoe.estado !== 'NO_RESUELTA') return { fuente: 'BOE · legislación consolidada', ...rBoe };
+  // Con duda en el BOE solo se prueba el BOPV si la cita es por fecha y sin número.
+  const dudaConFecha = rBoe.estado === 'AMBIGUA' && !/\d+\/\d{4}/.test(nombreNorma) && Boolean(extraerFechaLarga(nombreNorma));
+  if (rBoe.estado !== 'NO_RESUELTA' && !dudaConFecha) return { fuente: 'BOE · legislación consolidada', ...rBoe };
 
   const rEuskadi = await verificarCitaEuskadi(nombreNorma, articulo, contexto);
   if (rEuskadi.estado !== 'NO_RESUELTA') return rEuskadi;
+  if (rBoe.estado === 'AMBIGUA') return { fuente: 'BOE · legislación consolidada', ...rBoe };
 
   return {
     fuente: 'BOE · legislación consolidada + Open Data Euskadi · BOPV',
@@ -2697,7 +2854,7 @@ async function verificarEscrito(texto, { maximo = 25, incluirTexto = false } = {
       const r =
         c.tipo === 'articulo'
           ? await verificarCitaMultifuente(c.norma_texto || '', c.articulo, c.contexto)
-          : await verificarCitaMultifuente(c.numero_oficial, null, c.contexto);
+          : await verificarCitaMultifuente(c.norma_texto || c.numero_oficial, null, c.contexto);
       if (!incluirTexto) delete r.texto;
       resultados.push({ cita: c.cita, ...r });
     } catch (e) {
@@ -2711,7 +2868,7 @@ async function verificarEscrito(texto, { maximo = 25, incluirTexto = false } = {
       correctas: cuenta('OK') + cuenta('NORMA_VIGENTE'),
       normas_derogadas: cuenta('NORMA_DEROGADA') + cuenta('NORMA_NO_VIGENTE'),
       articulos_inexistentes: cuenta('ARTICULO_NO_ENCONTRADO'),
-      no_resueltas: cuenta('NO_RESUELTA') + cuenta('IDIOMA_NO_DISPONIBLE'),
+      no_resueltas: cuenta('NO_RESUELTA') + cuenta('IDIOMA_NO_DISPONIBLE') + cuenta('AMBIGUA'),
       errores: cuenta('ERROR'),
     },
     detalle: resultados,
@@ -2792,7 +2949,7 @@ module.exports = {
   log, norm, hoyISO, fmtFecha, decodeEntities, xmlATexto, extraerVersiones, extraerBloques, versionVigente,
   resolverRedireccion, fechaCalendarioValida, transporteHttps,
   // atajos y BOE consolidada
-  ATAJOS, COMUNIDADES_AUTONOMAS, buscarAtajo, buscarNormas, fichaNorma, indiceNorma, textoBloque, analisisNorma, localizarBloque, resolverNorma, elegirPorNumeroOficial,
+  ATAJOS, COMUNIDADES_AUTONOMAS, buscarAtajo, buscarNormas, fichaNorma, indiceNorma, textoBloque, analisisNorma, localizarBloque, resolverNorma, elegirPorNumeroOficial, elegirPorTitulo,
   // Euskadi
   AVISO, AVISO_EUSKADI, buscarNormativaEuskadi, textoNormativaEuskadi, resolverNormaEuskadi, verificarCitaEuskadi,
   // Tribunal Constitucional

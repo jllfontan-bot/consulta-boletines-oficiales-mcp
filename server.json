@@ -8,7 +8,7 @@
     {
       "registryType": "mcpb",
       "identifier": "https://github.com/jllfontan-bot/consulta-boletines-oficiales-mcp/releases/download/v1.7.3/consulta-boletines-oficiales-v1.7.3.mcpb",
-      "fileSha256": "b12ccc265fc9de65318fa8a1670af56d8836524a2335abc178798ae28de5dc1d",
+      "fileSha256": "34b61ad3a99b2d520fc02009b3c0127001e9249a411d99f263bd6298fc422c67",
       "transport": {
         "type": "stdio"
       }

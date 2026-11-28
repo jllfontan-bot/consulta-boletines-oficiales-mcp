@@ -538,7 +538,7 @@ const TOOLS = [
     name: 'boe_resolver_norma',
     annotations: { title: 'Identificar una norma por su nombre o sigla', readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     description:
-      'Convierte una referencia libre a una norma ("ET", "Código Penal", "Ley 40/2015", "Estatuto de los Trabajadores") en su identificador BOE verificado, devolviendo el título oficial y su vigencia. Úsalo cuando el usuario nombre una norma sin dar su identificador.',
+      'Convierte una referencia libre a una norma ("ET", "Código Penal", "Ley 40/2015", "Estatuto de los Trabajadores") en su identificador BOE verificado, devolviendo el título oficial y su vigencia. Úsalo cuando el usuario nombre una norma sin dar su identificador. Si devuelve "ambigua": true, no elijas tú: enseña las "alternativas" y pregunta al usuario.',
     inputSchema: {
       type: 'object',
       properties: { nombre: { type: 'string', description: 'Nombre, siglas o número de la norma.' } },
@@ -549,7 +549,7 @@ const TOOLS = [
     name: 'boe_verificar_cita',
     annotations: { title: 'Verificar una cita legal', readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     description:
-      'Verifica una cita legal concreta: comprueba que la norma existe, que está vigente y que el artículo citado existe, y devuelve su texto actual. Prueba primero contra el BOE y, si no la resuelve y la cita incluye la fecha de la disposición (p. ej. "Orden de 4 de mayo de 2009"), también contra el BOPV (Open Data Euskadi) — el campo "fuente" del resultado dice cuál la resolvió. Estados posibles: OK, NORMA_DEROGADA, ARTICULO_NO_ENCONTRADO, NO_RESUELTA. Solo verifica normas: una sentencia del Supremo/Audiencias/TSJ NO se verifica aquí — dila como "no verificada" y no añadas de memoria nada de ella (ni número, ni ponente, ni contenido).',
+      'Verifica una cita legal concreta: comprueba que la norma existe, que está vigente y que el artículo citado existe, y devuelve su texto actual. Prueba primero contra el BOE y, si no la resuelve y la cita incluye la fecha de la disposición (p. ej. "Orden de 4 de mayo de 2009"), también contra el BOPV (Open Data Euskadi) — el campo "fuente" del resultado dice cuál la resolvió. Estados posibles: OK, NORMA_DEROGADA, ARTICULO_NO_ENCONTRADO, NO_RESUELTA, AMBIGUA (varias normas posibles o ninguna segura: devuelve "alternativas"; no elijas tú, pregunta al usuario). Solo verifica normas: una sentencia del Supremo/Audiencias/TSJ NO se verifica aquí — dila como "no verificada" y no añadas de memoria nada de ella (ni número, ni ponente, ni contenido).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -563,7 +563,7 @@ const TOOLS = [
     name: 'boe_verificar_escrito',
     annotations: { title: 'Verificar las citas legales de un escrito', readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     description:
-      'Analiza un escrito (demanda, recurso, contrato, informe) y verifica automáticamente todas las citas legales que contenga, contra el BOE consolidado y, cuando la cita trae fecha de disposición, también contra el BOPV (Open Data Euskadi). Devuelve, para cada cita, si la norma existe, si está vigente, si el artículo existe, y qué fuente la resolvió. Úsalo cuando el usuario pida revisar o verificar las citas de un texto. Solo verifica normas: las sentencias del Supremo/Audiencias/TSJ que cite el escrito NO se verifican aquí — márcalas como "no verificadas" y no añadas de memoria nada de ellas (ni número, ni ponente, ni contenido); solo se comprueban en el CENDOJ con un navegador real y con permiso del usuario.',
+      'Analiza un escrito (demanda, recurso, contrato, informe) y verifica automáticamente todas las citas legales que contenga, contra el BOE consolidado y, cuando la cita trae fecha de disposición, también contra el BOPV (Open Data Euskadi). Devuelve, para cada cita, si la norma existe, si está vigente, si el artículo existe, y qué fuente la resolvió. Úsalo cuando el usuario pida revisar o verificar las citas de un texto. Una cita en estado AMBIGUA no está verificada: enseña sus "alternativas" y no elijas tú. Solo verifica normas: las sentencias del Supremo/Audiencias/TSJ que cite el escrito NO se verifican aquí — márcalas como "no verificadas" y no añadas de memoria nada de ellas (ni número, ni ponente, ni contenido); solo se comprueban en el CENDOJ con un navegador real y con permiso del usuario.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -910,6 +910,8 @@ async function ejecutar(name, args) {
     case 'boe_resolver_norma': {
       const f = await resolverNorma(args.nombre);
       if (!f) return { encontrada: false, consulta: args.nombre, detalle: 'Sin coincidencias en la colección consolidada del BOE.' };
+      // Con duda no hay norma elegida: solo las alternativas.
+      if (!f.id) return { encontrada: false, consulta: args.nombre, fuente: 'BOE · legislación consolidada', ...f, aviso: AVISO };
       return { encontrada: true, consulta: args.nombre, ...f, aviso: AVISO };
     }
     case 'boe_verificar_cita': {

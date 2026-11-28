@@ -190,7 +190,9 @@ async function llamar(name, args) {
   // propio texto dice "Ley", tiene que preferir la que sea una Ley de
   // verdad, no un Decreto Legislativo autonómico con el mismo número.
   const b3 = await llamar('boe_verificar_cita', { norma: 'Ley 2/2023' });
-  ok(/^ley\b/i.test(b3.norma || ''), `B3: "Ley 2/2023" resuelve una Ley (dio "${(b3.norma || '').slice(0, 60)}…")`);
+  // Desde el 27/11/2026 un empate no se da por resuelto: AMBIGUA con las leyes empatadas.
+  ok(b3.estado === 'AMBIGUA' && !b3.norma && (b3.alternativas || []).length > 1 && b3.alternativas.every((a) => a.rango === 'Ley'),
+    `B3: "Ley 2/2023" no elige; las alternativas son leyes (dio ${b3.estado}, ${(b3.alternativas || []).length})`);
 
   // B4: Open Data Euskadi solo tiene disposiciones del Gobierno Vasco -- una
   // cita que ya dice "del Ministerio de..." (Gobierno de España) no puede
@@ -242,6 +244,24 @@ async function llamar(name, args) {
   // filtro no es tan estricto que rompa la búsqueda legítima.
   const b10positivo = await llamar('boe_verificar_cita', { norma: 'Reglamento de las condiciones básicas de accesibilidad cognitiva' });
   ok(b10positivo.estado !== 'NO_RESUELTA', `B10: una cita real con "Reglamento" en el texto sigue resolviéndose (dio ${b10positivo.estado})`);
+
+  console.log('\n── 10b. Con dudas no se elige (27/11/2026) ──');
+  const lo = await llamar('boe_verificar_escrito', { texto: 'Conforme a la Ley Orgánica 1/1996, procede.' });
+  ok(lo.detalle[0].norma_id === 'BOE-A-1996-1069' && lo.detalle[0].estado === 'NORMA_VIGENTE', `"Ley Orgánica 1/1996" suelta es la orgánica (dio ${lo.detalle[0].norma_id || lo.detalle[0].estado})`);
+  const lec = await llamar('boe_verificar_escrito', { texto: 'Según la Ley 1/2000, de 7 de enero, de Enjuiciamiento Civil, procede.' });
+  ok(lec.detalle[0].norma_id === 'BOE-A-2000-323', `"Ley 1/2000, de 7 de enero" suelta es la LEC (dio ${lec.detalle[0].norma_id || lec.detalle[0].estado})`);
+  const otraFecha = await llamar('boe_verificar_cita', { norma: 'Ley 39/2015, de 2 de octubre' });
+  ok(otraFecha.estado === 'AMBIGUA' && !otraFecha.norma_id, `una fecha que no cuadra no se da por buena (dio ${otraFecha.estado})`);
+  const aguas = await llamar('boe_verificar_cita', { norma: 'Ley de Aguas' });
+  ok(aguas.norma_id === 'BOE-A-2001-14276', `"Ley de Aguas" es su texto refundido, no la ley de sequía (dio ${aguas.norma_id || aguas.estado})`);
+  for (const nombre of ['Ley de Montes', 'Reglamento Notarial']) {
+    const d = await llamar('boe_verificar_cita', { norma: nombre });
+    ok(d.estado === 'AMBIGUA' && !d.norma_id && d.alternativas.length > 0, `"${nombre}": AMBIGUA con alternativas (dio ${d.estado} ${d.norma_id || ''})`);
+    const rn = await llamar('boe_resolver_norma', { nombre });
+    ok(rn.encontrada === false && rn.ambigua === true && !rn.id, `boe_resolver_norma tampoco elige "${nombre}"`);
+  }
+  const hip = await llamar('boe_verificar_cita', { norma: 'Reglamento Hipotecario' });
+  ok(hip.norma_id === 'BOE-A-1947-3843', `"Reglamento Hipotecario" sigue resolviéndose (dio ${hip.norma_id || hip.estado})`);
 
   console.log('\n── 11. Regresión hallazgos de gravedad baja (revisión 21/09/2026) ──');
 
