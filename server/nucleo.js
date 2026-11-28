@@ -142,9 +142,11 @@ const log = (...a) => process.stderr.write(a.join(' ') + '\n');
  *  - disco (~/.cache/boe-consolidada-mcp): sobrevive a que Claude Desktop
  *    reinicie el servidor MCP entre conversaciones. Es la que evita volver
  *    a bajar una norma ya consultada antes. Cada tipo de dato tiene su
- *    propio TTL: el texto consolidado casi no cambia (7 días), la ficha de
- *    vigencia/derogación se revisa más a menudo (1 día), y la búsqueda,
- *    que puede tener normas nuevas cada día, se refresca cada pocas horas.
+ *    propio TTL (la búsqueda, 6 h; sumarios, 30 días...). Desde el 28/11/2026
+ *    el texto y el análisis de una norma del BOE solo se reutilizan si los
+ *    metadatos (pedidos como mucho cada 15 min) traen la misma
+ *    `fecha_actualizacion` con que se guardaron: ver `metadatosNorma`. La
+ *    ficha en disco (1 día) queda solo como reserva si no hay red.
  */
 const cache = new Map();
 const MEM_TTL_MS = 15 * 60 * 1000;
@@ -177,16 +179,22 @@ function rutaDisco(key) {
   return path.join(CACHE_DIR, `${hash}.json`);
 }
 
-function cacheDiskGet(key, ttlMs) {
+/** Copia en disco con la hora en que se guardó: { v, t } o null si no hay o caducó. */
+function cacheDiskLeer(key, ttlMs) {
   if (!discoDisponible) return null;
   try {
     const ruta = rutaDisco(key);
     const stat = fs.statSync(ruta);
     if (Date.now() - stat.mtimeMs > ttlMs) return null;
-    return JSON.parse(fs.readFileSync(ruta, 'utf8'));
+    return { v: JSON.parse(fs.readFileSync(ruta, 'utf8')), t: stat.mtimeMs };
   } catch (_) {
     return null;
   }
+}
+
+function cacheDiskGet(key, ttlMs) {
+  const r = cacheDiskLeer(key, ttlMs);
+  return r ? r.v : null;
 }
 
 function cacheDiskSet(key, v) {
@@ -326,6 +334,18 @@ async function httpGet(path, accept, redirects = 0, host = BASE_HOST, timeoutMs 
   return { status: res.status, body: res.body };
 }
 
+/** Petición JSON sin caché (la usan apiJSON y metadatosNorma). */
+async function pedirJSON(reqPath, host = BASE_HOST) {
+  const { status, body } = await httpGet(reqPath, 'application/json', 0, host);
+  if (status === 404) throw new ApiError(404, 'La norma o el bloque no existe en la colección consolidada.');
+  if (status >= 400) throw new ApiError(status, `${host} respondió ${status}. ${body.slice(0, 300)}`);
+  try {
+    return JSON.parse(body);
+  } catch (e) {
+    throw new ApiError(502, `${host} no devolvió JSON válido.`);
+  }
+}
+
 async function apiJSON(reqPath, ttlMsDisco = 0, host = BASE_HOST) {
   const key = 'J' + host + reqPath;
   const mem = cacheGet(key);
@@ -337,15 +357,7 @@ async function apiJSON(reqPath, ttlMsDisco = 0, host = BASE_HOST) {
       return disco;
     }
   }
-  const { status, body } = await httpGet(reqPath, 'application/json', 0, host);
-  if (status === 404) throw new ApiError(404, 'La norma o el bloque no existe en la colección consolidada.');
-  if (status >= 400) throw new ApiError(status, `${host} respondió ${status}. ${body.slice(0, 300)}`);
-  let data;
-  try {
-    data = JSON.parse(body);
-  } catch (e) {
-    throw new ApiError(502, `${host} no devolvió JSON válido.`);
-  }
+  const data = await pedirJSON(reqPath, host);
   cacheSet(key, data);
   if (ttlMsDisco > 0) cacheDiskSet(key, data);
   return data;
@@ -599,9 +611,109 @@ async function buscarNormas(p) {
   }));
 }
 
+/*
+ * Metadatos de una norma y comprobación de su actualización (corregido el 28/11/2026).
+ *
+ * Fallo real: el art. 34 del ET se dio como vigente «desde el 30/06/2023» el 28/11/2026
+ * porque el texto salía de una copia en disco del 21/11 (TTL de 7 días) y la redacción
+ * nueva entró el 26/11. Ahora los metadatos (1-2 KB) se piden a la red como mucho cada
+ * MEM_TTL_MS (15 min) y su `fecha_actualizacion` decide si la copia guardada del texto
+ * o del análisis sigue valiendo: solo si se guardó con esa misma `fecha_actualizacion`.
+ * Las copias de antes de este arreglo (sin esa fecha) no se dan por buenas.
+ *
+ * Si los metadatos no se pueden pedir (sin red, 5xx...): se usa la copia guardada que haya
+ * (ficha hasta FICHA_TTL_MS, texto hasta TEXTO_TTL_MS, análisis hasta ANALISIS_TTL_MS), pero
+ * marcada `actualizacion_comprobada: false` con `aviso_actualizacion`, y `verificarCita` no
+ * da `OK` sino `TEXTO_SIN_COMPROBAR`. Sin copia, el error de siempre. Un 404 nunca se tapa.
+ */
+const RE_FECHA_ACTUALIZACION = /^\d{8}T\d{6}Z$/;
+const ESPERA_REINTENTO_METADATOS_MS = 60 * 1000;
+
+function fmtFechaActualizacion(fa) {
+  return fa && RE_FECHA_ACTUALIZACION.test(fa) ? fmtFecha(fa.slice(0, 8)) : null;
+}
+
+function fmtInstante(ms) {
+  return ms ? FMT_HOY_MADRID.format(new Date(ms)).split('-').reverse().join('/') : null;
+}
+
+function avisoSinComprobar(copiaMs, motivo) {
+  const desde = fmtInstante(copiaMs);
+  return `No se ha podido comprobar en el BOE si esta norma ha cambiado${motivo ? ` (${String(motivo).slice(0, 120)})` : ''}. ` +
+    `Se muestra la copia guardada${desde ? ` el ${desde}` : ''}, que puede no recoger modificaciones posteriores: ` +
+    'no la des como la redacción vigente hoy sin volver a consultarla con conexión.';
+}
+
+async function metadatosNorma(id) {
+  const reqPath = `${BASE_PATH}/id/${encodeURIComponent(id)}/metadatos`;
+  const claveMem = 'M' + id;
+  const claveDisco = 'J' + BASE_HOST + reqPath; // la misma de antes: las fichas ya guardadas sirven de reserva
+  const mem = cacheGet(claveMem);
+  if (mem && (mem.comprobada || Date.now() - mem.t < ESPERA_REINTENTO_METADATOS_MS)) return mem;
+  const primero = (d) => (Array.isArray(d && d.data) ? d.data[0] : d && d.data) || {};
+  try {
+    const d = await pedirJSON(reqPath);
+    const m = primero(d);
+    const fa = RE_FECHA_ACTUALIZACION.test(m.fecha_actualizacion || '') ? m.fecha_actualizacion : null;
+    const r = { m, fecha_actualizacion: fa, comprobada: true, t: Date.now() };
+    cacheSet(claveMem, r);
+    cacheDiskSet(claveDisco, d);
+    return r;
+  } catch (e) {
+    if (e.status === 404) throw e;
+    const guardada = cacheDiskLeer(claveDisco, FICHA_TTL_MS);
+    if (!guardada) throw e;
+    log(`[aviso] metadatos de ${id} sin comprobar (${e.message}); se usa la copia guardada`);
+    const r = { m: primero(guardada.v), fecha_actualizacion: null, comprobada: false, copia: guardada.t, motivo: e.message, t: Date.now() };
+    cacheSet(claveMem, r);
+    return r;
+  }
+}
+
+/**
+ * Valor guardado (memoria y disco) que solo se da por bueno si se guardó con la misma
+ * `fecha_actualizacion` que tiene hoy la norma en el BOE. Devuelve
+ * { valor, comprobada, fecha_actualizacion, copia?, aviso_actualizacion? }.
+ *   leerAntigua(): copia anterior a este formato ({ v, t } ya convertida), solo como reserva sin red.
+ */
+async function segunActualizacion({ clave, id, ttlDisco, descargar, leerAntigua }) {
+  const meta = await metadatosNorma(id);
+  const fa = meta.fecha_actualizacion;
+  const mem = cacheGet(clave);
+  // Sin fecha de actualización (no debería pasar) solo vale la memoria (15 min, como los metadatos).
+  if (meta.comprobada && mem && mem.fecha_actualizacion === fa) return { valor: mem.valor, comprobada: true, fecha_actualizacion: fa };
+  if (meta.comprobada && fa) {
+    const d = cacheDiskGet(clave, ttlDisco);
+    if (d && d.formato === 2 && d.fecha_actualizacion === fa) {
+      cacheSet(clave, d);
+      return { valor: d.valor, comprobada: true, fecha_actualizacion: fa };
+    }
+  }
+  const bajar = async () => {
+    const valor = await descargar();
+    const entrada = { formato: 2, fecha_actualizacion: meta.comprobada ? fa : null, descargado: Date.now(), valor };
+    cacheSet(clave, entrada);
+    if (meta.comprobada && fa) cacheDiskSet(clave, entrada);
+    return { valor, comprobada: true, fecha_actualizacion: entrada.fecha_actualizacion };
+  };
+  if (meta.comprobada) return bajar();
+
+  // No se pudo comprobar la actualización: copia guardada, avisando; si no hay, se intenta bajar.
+  let copia = mem ? { v: mem.valor, t: mem.descargado } : null;
+  if (!copia) {
+    const d = cacheDiskLeer(clave, ttlDisco);
+    if (d && d.v && d.v.formato === 2) copia = { v: d.v.valor, t: d.v.descargado || d.t };
+    else if (leerAntigua) copia = leerAntigua();
+  }
+  if (copia) {
+    return { valor: copia.v, comprobada: false, fecha_actualizacion: null, copia: copia.t, aviso_actualizacion: avisoSinComprobar(copia.t, meta.motivo) };
+  }
+  return bajar(); // lo recién bajado es lo que sirve hoy el BOE
+}
+
 async function fichaNorma(id) {
-  const d = await apiJSON(`${BASE_PATH}/id/${encodeURIComponent(id)}/metadatos`, FICHA_TTL_MS);
-  const m = (Array.isArray(d.data) ? d.data[0] : d.data) || {};
+  const meta = await metadatosNorma(id);
+  const m = meta.m || {};
   return {
     id: m.identificador || id,
     titulo: m.titulo,
@@ -616,6 +728,9 @@ async function fichaNorma(id) {
     anulada: m.estatus_anulacion === 'S',
     vigencia_agotada: m.vigencia_agotada === 'S',
     estado_consolidacion: m.estado_consolidacion && m.estado_consolidacion.texto,
+    fecha_actualizacion: fmtFechaActualizacion(m.fecha_actualizacion),
+    actualizacion_comprobada: meta.comprobada,
+    ...(meta.comprobada ? {} : { aviso_actualizacion: avisoSinComprobar(meta.copia, meta.motivo) }),
     eli: m.url_eli || null,
     url: m.url_html_consolidada,
   };
@@ -623,31 +738,43 @@ async function fichaNorma(id) {
 
 /**
  * Descarga y parsea la norma COMPLETA (todos sus bloques) de una sola vez, en
- * vez de un índice + un bloque por cada artículo. Se cachea en disco por
- * TEXTO_TTL_MS: la primera consulta a un código paga el coste completo, pero
- * cualquier otro artículo de esa misma norma —en esta conversación o en
- * cualquier otra, incluso tras reiniciar Claude Desktop— sale del caché sin
- * red. `indiceNorma` y `textoBloque` comparten este resultado.
+ * vez de un índice + un bloque por cada artículo. La copia en disco (hasta
+ * TEXTO_TTL_MS) se reutiliza solo mientras la `fecha_actualizacion` de la norma
+ * en el BOE sea la misma con la que se guardó (ver `segunActualizacion`): sin
+ * cambios en la norma no se vuelve a bajar; con cambios, sí. `indiceNorma` y
+ * `textoBloque` comparten este resultado.
  */
 async function textoCompletoNorma(id) {
-  const key = 'B' + id;
-  const mem = cacheGet(key);
-  if (mem) return mem;
-  const disco = cacheDiskGet(key, TEXTO_TTL_MS);
-  if (disco) {
-    cacheSet(key, disco);
-    return disco;
-  }
-  const xml = await apiXML(`${BASE_PATH}/id/${encodeURIComponent(id)}/texto`);
-  const bloques = extraerBloques(xml);
-  cacheSet(key, bloques);
-  cacheDiskSet(key, bloques);
-  return bloques;
+  const reqPath = `${BASE_PATH}/id/${encodeURIComponent(id)}/texto`;
+  // Clave nueva ('B2'): la carpeta de caché la comparten todas las versiones instaladas, y la
+  // 1.7.2/1.7.3 leen 'B'+id esperando un array ("bloques.map is not a function" con el objeto
+  // nuevo). La antigua solo se lee, como reserva sin red, y nunca se escribe.
+  const clave = 'B2' + id;
+  const claveAntigua = 'B' + id;
+  const r = await segunActualizacion({
+    clave,
+    id,
+    ttlDisco: TEXTO_TTL_MS,
+    // Sin la caché de memoria de apiXML: tras un cambio no puede servir el XML de antes.
+    descargar: async () => {
+      const { status, body } = await httpGet(reqPath, 'application/xml');
+      if (status === 404) throw new ApiError(404, 'La norma o el bloque no existe en la colección consolidada.');
+      if (status >= 400) throw new ApiError(status, `El BOE respondió ${status}.`);
+      return extraerBloques(body);
+    },
+    // Copias de antes del 28/11/2026: un array de bloques, sin fecha de actualización.
+    leerAntigua: () => {
+      const d = cacheDiskLeer(claveAntigua, TEXTO_TTL_MS);
+      return d && Array.isArray(d.v) ? { v: d.v, t: d.t } : null;
+    },
+  });
+  return { ...r, bloques: r.valor };
 }
 
-async function indiceNorma(id) {
-  const bloques = await textoCompletoNorma(id);
-  return bloques.map((b) => {
+/** Índice con el estado de la comprobación de actualización. */
+async function indiceNormaDetalle(id) {
+  const t = await textoCompletoNorma(id);
+  const bloques = t.bloques.map((b) => {
     const ultima = b.versiones[b.versiones.length - 1];
     return {
       bloque: b.id,
@@ -655,11 +782,20 @@ async function indiceNorma(id) {
       actualizado: ultima ? fmtFecha(ultima.meta.fecha_publicacion) : null,
     };
   });
+  return {
+    bloques,
+    actualizacion_comprobada: t.comprobada,
+    ...(t.comprobada ? {} : { aviso_actualizacion: t.aviso_actualizacion }),
+  };
+}
+
+async function indiceNorma(id) {
+  return (await indiceNormaDetalle(id)).bloques;
 }
 
 async function textoBloque(id, bloque) {
-  const bloques = await textoCompletoNorma(id);
-  const b = bloques.find((x) => x.id === bloque);
+  const t = await textoCompletoNorma(id);
+  const b = t.bloques.find((x) => x.id === bloque);
   if (!b) return null;
   const v = versionVigente(b.versiones);
   if (!v) return null;
@@ -669,11 +805,27 @@ async function textoBloque(id, bloque) {
     introducida_por: v.meta.id_norma || null,
     versiones_totales: b.versiones.length,
     aun_no_vigente: v._aunNoVigente === true,
+    actualizacion_comprobada: t.comprobada,
+    ...(t.comprobada ? {} : { aviso_actualizacion: t.aviso_actualizacion }),
   };
 }
 
 async function analisisNorma(id) {
-  const d = await apiJSON(`${BASE_PATH}/id/${encodeURIComponent(id)}/analisis`, ANALISIS_TTL_MS);
+  const reqPath = `${BASE_PATH}/id/${encodeURIComponent(id)}/analisis`;
+  // Mismo criterio que el texto: una modificación nueva añade una referencia posterior.
+  // Clave nueva 'A'+id; la de antes ('J'+ruta, la que leen la 1.7.2/1.7.3) solo se lee, sin red.
+  const r = await segunActualizacion({
+    clave: 'A' + id,
+    id,
+    ttlDisco: ANALISIS_TTL_MS,
+    descargar: () => pedirJSON(reqPath),
+    leerAntigua: () => cacheDiskLeer('J' + BASE_HOST + reqPath, ANALISIS_TTL_MS),
+  });
+  const d = r.valor;
+  const comprobacion = {
+    actualizacion_comprobada: r.comprobada,
+    ...(r.comprobada ? {} : { aviso_actualizacion: r.aviso_actualizacion }),
+  };
   const raiz = (Array.isArray(d.data) ? d.data[0] : d.data) || {};
   const a = raiz.analisis || raiz;
   const arr = (x) => (Array.isArray(x) ? x : x ? [x] : []);
@@ -696,6 +848,7 @@ async function analisisNorma(id) {
       relacion: r.relacion && (r.relacion.texto || r.relacion),
       detalle: r.texto,
     })),
+    ...comprobacion,
   };
 }
 
@@ -2616,7 +2769,11 @@ async function verificarCita(nombreNorma, articulo, contexto) {
   };
 
   if (!articulo) {
-    return { ...base, estado: estadoBaseNorma(ficha) || 'NORMA_VIGENTE' };
+    return {
+      ...base,
+      estado: estadoBaseNorma(ficha) || 'NORMA_VIGENTE',
+      ...(ficha.actualizacion_comprobada === false ? { actualizacion_comprobada: false, aviso_actualizacion: ficha.aviso_actualizacion } : {}),
+    };
   }
 
   const indice = await indiceNorma(ficha.id);
@@ -2635,6 +2792,9 @@ async function verificarCita(nombreNorma, articulo, contexto) {
   // `AUN_NO_VIGENTE` en vez de afirmar que xa se aplica hoxe.
   let estado = estadoBaseNorma(ficha) || 'OK';
   if (estado === 'OK' && cuerpo && cuerpo.aun_no_vigente) estado = 'AUN_NO_VIGENTE';
+  // 28/11/2026: sin poder comprobar en el BOE si la norma cambió, la copia guardada no se da como vigente.
+  const sinComprobar = Boolean(cuerpo && cuerpo.actualizacion_comprobada === false);
+  if (sinComprobar && (estado === 'OK' || estado === 'AUN_NO_VIGENTE')) estado = 'TEXTO_SIN_COMPROBAR';
   return {
     ...base,
     estado,
@@ -2642,8 +2802,11 @@ async function verificarCita(nombreNorma, articulo, contexto) {
     coincidencia: loc.exacto ? 'exacta' : 'aproximada',
     version_desde: cuerpo && cuerpo.version_desde,
     texto: cuerpo && cuerpo.texto,
-    ...(estado === 'AUN_NO_VIGENTE'
+    ...(estado === 'AUN_NO_VIGENTE' || (estado === 'TEXTO_SIN_COMPROBAR' && cuerpo.aun_no_vigente)
       ? { aviso_vigencia: `Esta redacción entra en vigor el ${cuerpo.version_desde}, aún no vigente hoy (${fmtFecha(hoyISO().replace(/-/g, ''))}).` }
+      : {}),
+    ...(sinComprobar || ficha.actualizacion_comprobada === false
+      ? { actualizacion_comprobada: false, aviso_actualizacion: (cuerpo && cuerpo.aviso_actualizacion) || ficha.aviso_actualizacion }
       : {}),
   };
 }
@@ -2869,6 +3032,7 @@ async function verificarEscrito(texto, { maximo = 25, incluirTexto = false } = {
       normas_derogadas: cuenta('NORMA_DEROGADA') + cuenta('NORMA_NO_VIGENTE'),
       articulos_inexistentes: cuenta('ARTICULO_NO_ENCONTRADO'),
       no_resueltas: cuenta('NO_RESUELTA') + cuenta('IDIOMA_NO_DISPONIBLE') + cuenta('AMBIGUA'),
+      sin_comprobar: cuenta('TEXTO_SIN_COMPROBAR'),
       errores: cuenta('ERROR'),
     },
     detalle: resultados,
@@ -2949,7 +3113,7 @@ module.exports = {
   log, norm, hoyISO, fmtFecha, decodeEntities, xmlATexto, extraerVersiones, extraerBloques, versionVigente,
   resolverRedireccion, fechaCalendarioValida, transporteHttps,
   // atajos y BOE consolidada
-  ATAJOS, COMUNIDADES_AUTONOMAS, buscarAtajo, buscarNormas, fichaNorma, indiceNorma, textoBloque, analisisNorma, localizarBloque, resolverNorma, elegirPorNumeroOficial, elegirPorTitulo,
+  ATAJOS, COMUNIDADES_AUTONOMAS, buscarAtajo, buscarNormas, fichaNorma, metadatosNorma, indiceNorma, indiceNormaDetalle, textoBloque, analisisNorma, localizarBloque, resolverNorma, elegirPorNumeroOficial, elegirPorTitulo,
   // Euskadi
   AVISO, AVISO_EUSKADI, buscarNormativaEuskadi, textoNormativaEuskadi, resolverNormaEuskadi, verificarCitaEuskadi,
   // Tribunal Constitucional

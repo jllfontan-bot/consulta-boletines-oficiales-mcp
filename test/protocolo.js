@@ -29,8 +29,11 @@ const RECUADRO_B = [
 ].join('\n');
 const DOS_VARIANTES = (x) => x.includes('VARIANTE A — Descargas conectada (sin paso 0):\n' + RECUADRO_A) && x.includes('VARIANTE B — Descargas NO conectada, o no puedes comprobarlo (aviso al empezar y paso 0):\n' + RECUADRO_B) && /comprueba si la carpeta Descargas está entre las carpetas conectadas a este chat y usa SOLO la variante que toque/.test(x) && /nunca copies la condición/.test(x) && !/\(solo si/.test(x);
 const path = require('node:path');
+// Carpeta personal temporal: el servidor guarda la caché en ~/.cache/boe-consolidada-mcp, que comparten las versiones instaladas.
+const HOME_PRUEBA = require('node:fs').mkdtempSync(path.join(require('node:os').tmpdir(), 'boe-protocolo-home-'));
+process.on('exit', () => { try { require('node:fs').rmSync(HOME_PRUEBA, { recursive: true, force: true }); } catch (_) { /* nada */ } });
 
-const srv = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, BOE_CONSOLIDADA_SIN_AVISO_ACTUALIZACION: '1' } });
+const srv = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: HOME_PRUEBA, USERPROFILE: HOME_PRUEBA, BOE_CONSOLIDADA_SIN_AVISO_ACTUALIZACION: '1' } });
 const respuestas = new Map();
 let buf = '';
 let fallos = 0;
@@ -61,7 +64,7 @@ function pedir(method, params) {
 
 // Segundo servidor, con un cliente que no declara io.modelcontextprotocol/ui.
 async function clienteSinApps() {
-  const otro = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, BOE_CONSOLIDADA_SIN_AVISO_ACTUALIZACION: '1' } });
+  const otro = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: HOME_PRUEBA, USERPROFILE: HOME_PRUEBA, BOE_CONSOLIDADA_SIN_AVISO_ACTUALIZACION: '1' } });
   const pendientes = new Map();
   let resto = '';
   let n = 0;

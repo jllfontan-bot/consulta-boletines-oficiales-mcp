@@ -10,9 +10,18 @@
  */
 
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
-const srv = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], { stdio: ['pipe', 'pipe', 'inherit'] });
+// Carpeta personal temporal: el servidor guarda la caché en ~/.cache/boe-consolidada-mcp (y el aviso de
+// versión, en la misma carpeta), que comparten todas las versiones instaladas. La prueba no la toca nunca.
+const homeTemporal = fs.mkdtempSync(path.join(os.tmpdir(), 'boe-vivo-home-'));
+const srv = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
+  stdio: ['pipe', 'pipe', 'inherit'],
+  env: { ...process.env, HOME: homeTemporal, USERPROFILE: homeTemporal },
+});
+process.on('exit', () => { try { fs.rmSync(homeTemporal, { recursive: true, force: true }); } catch (_) { /* nada */ } });
 const pendientes = new Map();
 let buf = '';
 let seq = 0;
@@ -81,6 +90,12 @@ async function llamar(name, args) {
   ok(!/<[a-z]/i.test(art22.texto || ''), 'el texto sale limpio, sin etiquetas XML');
   ok(!/&[a-z]+;/i.test(art22.texto || ''), 'no quedan entidades HTML sin decodificar');
   ok(!!art22.version_desde, `indica desde cuándo rige esa versión (${art22.version_desde})`);
+  ok(art22.actualizacion_comprobada === true && !art22.aviso_actualizacion, 'con red, la actualización queda comprobada');
+  ok(/^\d{2}\/\d{2}\/\d{4}$/.test(cp.fecha_actualizacion || '') && cp.actualizacion_comprobada === true, `la ficha trae la fecha de actualización del BOE (${cp.fecha_actualizacion})`);
+  // Fallo del 28/11/2026: el art. 34 ET salía «desde el 30/06/2023» por una copia guardada; rige desde el 26/11/2026.
+  const et34 = await llamar('boe_texto_articulo', { id: 'BOE-A-2015-11430', articulo: '34' });
+  const aaaammdd = (f) => String(f || '').split('/').reverse().join('');
+  ok(aaaammdd(et34.version_desde) >= '20261126', `art. 34 ET: la redacción que rige no es anterior al 26/11/2026 (${et34.version_desde})`);
 
   console.log('\n── 3. Búsqueda con query JSON ──');
   const busq = await llamar('boe_buscar_normas', { titulo: 'arrendamientos urbanos', limite: 5 });

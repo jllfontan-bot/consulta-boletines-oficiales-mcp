@@ -31,7 +31,7 @@ const {
   log, norm, hoyISO, ATAJOS, AVISO, AVISO_EUSKADI, AVISO_TC, AVISO_BORME, FUENTE_BORME, TIPO_BORME, AVISO_UE, FUENTE_UE,
   buscarNormasUE, fichaNormaUE, textoArticuloUE, verificarCitaUE,
   analisisNorma, buscarBorme, buscarNormas, buscarNormativaEuskadi, buscarSentenciasTC, estadoBaseNorma,
-  fichaNorma, indiceNorma, localizarBloque, resolverNorma, textoBloque, textoBorme, textoNormativaEuskadi, textoSentenciaTC,
+  fichaNorma, indiceNorma, indiceNormaDetalle, localizarBloque, resolverNorma, textoBloque, textoBorme, textoNormativaEuskadi, textoSentenciaTC,
   verificarCitaEuskadi, verificarCitaMultifuente, verificarEscrito,
 } = N;
 
@@ -549,7 +549,7 @@ const TOOLS = [
     name: 'boe_verificar_cita',
     annotations: { title: 'Verificar una cita legal', readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     description:
-      'Verifica una cita legal concreta: comprueba que la norma existe, que está vigente y que el artículo citado existe, y devuelve su texto actual. Prueba primero contra el BOE y, si no la resuelve y la cita incluye la fecha de la disposición (p. ej. "Orden de 4 de mayo de 2009"), también contra el BOPV (Open Data Euskadi) — el campo "fuente" del resultado dice cuál la resolvió. Estados posibles: OK, NORMA_DEROGADA, ARTICULO_NO_ENCONTRADO, NO_RESUELTA, AMBIGUA (varias normas posibles o ninguna segura: devuelve "alternativas"; no elijas tú, pregunta al usuario). Solo verifica normas: una sentencia del Supremo/Audiencias/TSJ NO se verifica aquí — dila como "no verificada" y no añadas de memoria nada de ella (ni número, ni ponente, ni contenido).',
+      'Verifica una cita legal concreta: comprueba que la norma existe, que está vigente y que el artículo citado existe, y devuelve su texto actual. Prueba primero contra el BOE y, si no la resuelve y la cita incluye la fecha de la disposición (p. ej. "Orden de 4 de mayo de 2009"), también contra el BOPV (Open Data Euskadi) — el campo "fuente" del resultado dice cuál la resolvió. Estados posibles: OK, NORMA_DEROGADA, ARTICULO_NO_ENCONTRADO, NO_RESUELTA, AMBIGUA (varias normas posibles o ninguna segura: devuelve "alternativas"; no elijas tú, pregunta al usuario), TEXTO_SIN_COMPROBAR (no se pudo comprobar en el BOE si la norma cambió y el texto sale de una copia guardada: no lo des como vigente, dilo y lee "aviso_actualizacion"). Solo verifica normas: una sentencia del Supremo/Audiencias/TSJ NO se verifica aquí — dila como "no verificada" y no añadas de memoria nada de ella (ni número, ni ponente, ni contenido).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -856,7 +856,8 @@ async function ejecutar(name, args) {
       return { fuente: 'BOE · legislación consolidada', consultado: hoyISO(), ...f, aviso: AVISO };
     }
     case 'boe_indice_norma': {
-      let idx = await indiceNorma(args.id);
+      const det = await indiceNormaDetalle(args.id);
+      let idx = det.bloques;
       const total = idx.length;
       if (args.filtro) {
         const f = norm(args.filtro);
@@ -870,6 +871,8 @@ async function ejecutar(name, args) {
         mostrados: truncado ? 400 : idx.length,
         truncado,
         bloques: idx.slice(0, 400),
+        actualizacion_comprobada: det.actualizacion_comprobada,
+        ...(det.aviso_actualizacion ? { aviso_actualizacion: det.aviso_actualizacion } : {}),
       };
     }
     case 'boe_texto_articulo': {
@@ -898,6 +901,9 @@ async function ejecutar(name, args) {
         // aínda non estea en vigor -- ver `version_desde` fronte a hoxe.
         aun_no_vigente: Boolean(cuerpo && cuerpo.aun_no_vigente),
         texto: cuerpo && cuerpo.texto,
+        // 28/11/2026: false si no se pudo comprobar en el BOE que la copia guardada sigue al día.
+        actualizacion_comprobada: !(cuerpo && cuerpo.actualizacion_comprobada === false),
+        ...(cuerpo && cuerpo.aviso_actualizacion ? { aviso_actualizacion: cuerpo.aviso_actualizacion } : {}),
         url: ficha.url,
         eli: ficha.eli,
         aviso: AVISO,
