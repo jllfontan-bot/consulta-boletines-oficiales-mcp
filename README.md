@@ -24,10 +24,10 @@ Ninguna otra fuente.
 0. **Si tienes la versión anterior, «BOE · Legislación consolidada» (1.6.0 o anterior), desinstálala antes**: Ajustes → Extensiones → la extensión → «…» → Desinstalar. Desde la 1.6.1 tiene otro nombre y otro autor, y Claude Desktop la trata como una extensión distinta: si no la desinstalas, quedan las dos, con las herramientas repetidas. Tu proyecto y tus conversaciones no se borran.
 1. Abre Claude Desktop → **Ajustes → Extensiones**.
 2. Pulsa **Ajustes avanzados** y busca la sección **Extension Developer**.
-3. **Install Extension…** y selecciona `consulta-boletines-oficiales-v<versión>.mcpb` (p. ej. `consulta-boletines-oficiales-v1.7.3.mcpb`; hasta la 1.6.0 se llamaba `boe-consolidada-v<versión>.mcpb`).
+3. **Install Extension…** y selecciona `consulta-boletines-oficiales-v<versión>.mcpb` (p. ej. `consulta-boletines-oficiales-v1.7.4.mcpb`; hasta la 1.6.0 se llamaba `boe-consolidada-v<versión>.mcpb`).
 4. Acepta y reinicia Claude.
 
-Debería aparecer «Consulta Boletines Oficiales - Legislación consolidada v<versión>» con 24 herramientas. Comprueba que ya no aparece «BOE · Legislación consolidada» (paso 0).
+Debería aparecer «Consulta Boletines Oficiales - Legislación consolidada v<versión>» con 26 herramientas. Comprueba que ya no aparece «BOE · Legislación consolidada» (paso 0).
 
 ### Alternativa sin .mcpb
 
@@ -198,9 +198,9 @@ En resumen: cuanto más caro de pedir y más estable es el dato, más dura la ca
 
 **Las Órdenes y la mayoría de Resoluciones autonómicas no están en el BOE, de ninguna comunidad — comprobado, no es una suposición.** El BOE cataloga la normativa autonómica "más relevante" (leyes, decretos), no las convocatorias anuales, exenciones o resoluciones de trámite. Para el País Vasco, `euskadi_buscar_normativa`/`euskadi_texto_norma` sí las tienen. Para el resto de comunidades, ese tipo de normativa hay que buscarlo en su boletín oficial o en la web de la consejería — no está aquí y no debería inventarse.
 
-**Jurisprudencia: solo el Tribunal Constitucional.** Este conector no toca el CENDOJ (sus condiciones de reutilización exigen autorización previa del CGPJ). Las sentencias del TC sí están disponibles, porque se publican en el propio BOE, no en el CENDOJ. Para cualquier otra sentencia (Supremo, Audiencias, Juzgados), si Claude la cita la está sacando de su memoria y puede ser inventada — no debería hacerlo.
+**Jurisprudencia: solo el Tribunal Constitucional.** Este conector no toca el CENDOJ (sus condiciones de reutilización exigen autorización previa del CGPJ). Las sentencias del TC sí están disponibles, porque se publican en el propio BOE, no en el CENDOJ. Para cualquier otra sentencia (Supremo, Audiencias, Juzgados, Tribunal de Justicia de la UE, Tribunal Europeo de Derechos Humanos), si Claude la cita la está sacando de su memoria y puede ser inventada — no debería hacerlo. El CENDOJ y HUDOC (TEDH) solo los consulta Claude con su navegador y con tu permiso explícito, cada uno con el suyo; el conector no accede a ellos.
 
-**Ante una investigación abierta, Claude pregunta el ámbito antes de buscar.** No la restringe por defecto al BOE: te pregunta si quieres BOE, normativa de la Unión Europea, también jurisprudencia (TC/CENDOJ) y/o la normativa propia de alguna comunidad autónoma en concreto. Para lo que no tiene acceso automatizado (CENDOJ, cualquier comunidad salvo el País Vasco) te da instrucciones de rellenado o el enlace directo al buscador oficial (Aragón y La Rioja admiten el enlace ya relleno con el texto buscado) — nunca como llamada automática del conector.
+**Ante una investigación abierta, Claude pregunta el ámbito antes de buscar.** No la restringe por defecto al BOE: te pregunta si quieres BOE, normativa de la Unión Europea, también jurisprudencia (TC, CENDOJ, TEDH) y/o la normativa propia de alguna comunidad autónoma en concreto. Para lo que no tiene acceso automatizado (CENDOJ, HUDOC del TEDH, cualquier comunidad salvo el País Vasco) te da instrucciones de rellenado o el enlace directo al buscador oficial (Aragón y La Rioja admiten el enlace ya relleno con el texto buscado) — nunca como llamada automática del conector.
 
 **Aviso de versión nueva (desde la 1.7.2).** Como mucho una vez cada 24 horas, el conector pregunta a `api.github.com` cuál es la última versión publicada de este repositorio, solo para avisarte si hay una nueva. No envía ningún dato tuyo ni de tus consultas, y no descarga ni instala nada: si hay versión nueva, te da el enlace. Se desactiva con la variable de entorno `BOE_CONSOLIDADA_SIN_AVISO_ACTUALIZACION=1` o creando el fichero vacío `~/.cache/boe-consolidada-mcp/sin-aviso-actualizacion`.
 

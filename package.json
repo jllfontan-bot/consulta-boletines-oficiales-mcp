@@ -1,6 +1,6 @@
 {
   "name": "boe-consolidada-mcp",
-  "version": "1.7.3",
+  "version": "1.7.4",
   "description": "Servidor MCP para la legislacion consolidada del BOE. Sin dependencias.",
   "main": "server/index.js",
   "scripts": {

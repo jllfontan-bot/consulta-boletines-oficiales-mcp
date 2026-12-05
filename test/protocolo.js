@@ -90,7 +90,8 @@ async function clienteSinApps() {
   try {
     await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'sin-apps', version: '1' } });
     const nombres = (await rpc('tools/list', {})).result.tools.map((t) => t.name);
-    ok(nombres.length === 22, `lista 22 herramientas, sin las dos internas (${nombres.length})`);
+    ok(nombres.length === 23, `lista 23 herramientas, sin las tres internas (${nombres.length})`);
+    ok(!nombres.includes('tedh_permiso_respuesta') && nombres.includes('tedh_pedir_permiso'), 'TEDH: no lista tedh_permiso_respuesta y sí tedh_pedir_permiso');
     ok(!nombres.includes('cendoj_permiso_respuesta') && !nombres.includes('boe_ambito_seleccionado'), 'no lista cendoj_permiso_respuesta ni boe_ambito_seleccionado');
     ok(nombres.includes('cendoj_pedir_permiso') && nombres.includes('boe_elegir_ambito'), 'sí lista cendoj_pedir_permiso y boe_elegir_ambito (con su texto alternativo)');
     const pedido = await llamar('cendoj_pedir_permiso', { motivo: 'comprobar una sentencia' });
@@ -101,6 +102,10 @@ async function clienteSinApps() {
     ok(/a un LOTE de unas pocas/.test(pedido.instruccion) && /ENLACE DIRECTO/.test(pedido.instruccion) && /borrarlos es cosa suya/.test(pedido.instruccion), '4b: sin ventana, también se explica la descarga del PDF por lote');
     const otraVez = await llamar('cendoj_pedir_permiso', { motivo: 'otra' });
     ok(!/^YA AUTORIZADO/.test(String(otraVez.permiso_cendoj)), '1.7.2: sin ventana el servidor nunca se da por autorizado');
+    const pedidoTedh = await llamar('tedh_pedir_permiso', { motivo: 'comprobar una sentencia del TEDH' });
+    ok(pedidoTedh.ventana_ofrecida === null && /no admite ventanas/.test(pedidoTedh.instruccion) && /Responde sí o no/.test(pedidoTedh.instruccion) && /hudoc\.echr\.coe\.int/.test(pedidoTedh.instruccion), 'TEDH: sin ventana, tedh_pedir_permiso manda preguntar por texto');
+    const autoSiTedh = await llamar('tedh_permiso_respuesta', { autorizado: true });
+    ok(/^RECHAZADO/.test(autoSiTedh.permiso_tedh), 'TEDH: sin MCP Apps, una llamada directa con autorizado: true se RECHAZA');
     const ambito = await llamar('boe_ambito_seleccionado', { boe: true, cendoj: true });
     ok(/^RECHAZADO/.test(ambito.ambito_elegido_por_el_usuario), 'boe_ambito_seleccionado también se rechaza');
     const elegir = await llamar('boe_elegir_ambito', {});
@@ -109,6 +114,8 @@ async function clienteSinApps() {
     otro.kill();
   }
 }
+
+const htmlAmbitoTedh = (h) => h.includes('name="tedh"') && /tedh: tedh/.test(h);
 
 (async () => {
   console.log('\n1) Handshake');
@@ -153,7 +160,7 @@ async function clienteSinApps() {
   const sinAnotar = tl.result.tools.filter((t) => !t.annotations || !t.annotations.title || typeof t.annotations.readOnlyHint !== 'boolean').map((t) => t.name);
   ok(sinAnotar.length === 0, `1.6.1: todas las herramientas llevan title y readOnlyHint${sinAnotar.length ? ' (faltan: ' + sinAnotar.join(', ') + ')' : ''}`);
   console.log('  herramientas:', nombres.join(', '));
-  ok(nombres.length === 24, `expone 24 herramientas (${nombres.length})`);
+  ok(nombres.length === 26, `expone 26 herramientas (${nombres.length})`);
   ok(nombres.includes('cendoj_pedir_permiso') && nombres.includes('cendoj_permiso_respuesta'), 'incluye las herramientas de permiso del CENDOJ');
   ok(nombres.includes('boe_verificar_escrito'), 'incluye el verificador de escritos');
   const borme = tl.result.tools.find((t) => t.name === 'boe_borme_buscar');
@@ -285,6 +292,50 @@ async function clienteSinApps() {
   await llamarSrv('cendoj_permiso_respuesta', { autorizado: false });
   const ambitoCendoj = JSON.parse((await pedir('tools/call', { name: 'boe_ambito_seleccionado', arguments: { cendoj: true } })).result.content[0].text);
   ok(ambitoCendoj.ambito_elegido_por_el_usuario.some((s) => s.includes('cendoj_pedir_permiso')), 'elegir CENDOJ en el formulario de ámbito remite a pedir el permiso');
+
+  // 05/12/2026 (decisión del usuario): el TEDH (HUDOC), igual que el CENDOJ, con su propio permiso.
+  console.log('\n3d) Ventana de permiso de HUDOC (TEDH)');
+  const recursoTedh = listaRecursos.result.resources.find((r) => r.uri === 'ui://boe-consolidada/tedh-permiso.html');
+  ok(!!recursoTedh && recursoTedh.mimeType === 'text/html;profile=mcp-app', 'TEDH: resources/list expone su ventana de permiso');
+  const htmlTedh = (await pedir('resources/read', { uri: 'ui://boe-consolidada/tedh-permiso.html' })).result.contents[0].text;
+  ok(htmlTedh.includes('id="si"') && htmlTedh.includes('tedh_permiso_respuesta') && htmlTedh.includes('ui/message') && htmlTedh.includes('permiso_tedh') && !/CENDOJ|cendoj/.test(htmlTedh), 'TEDH: la ventana responde por tools/call y ui/message, con su clave y sin restos del CENDOJ');
+  ok(/clientInfo:/.test(htmlTedh) && !/appInfo:/.test(htmlTedh), 'TEDH: la ventana usa el mismo saludo que la del CENDOJ');
+  const herrTedh = tl.result.tools.find((t) => t.name === 'tedh_pedir_permiso');
+  ok(herrTedh._meta.ui.resourceUri === 'ui://boe-consolidada/tedh-permiso.html' && herrTedh.annotations.readOnlyHint === false, 'TEDH: tedh_pedir_permiso apunta a su ventana');
+  ok(tl.result.tools.find((t) => t.name === 'tedh_permiso_respuesta')._meta.ui.visibility[0] === 'app', 'TEDH: tedh_permiso_respuesta es solo para la ventana');
+  const descTedh = herrTedh.description;
+  ok(/el CENDOJ NO vale para HUDOC/.test(descTedh) && /NUNCA por el nombre de una persona física/.test(descTedh) && /ECHR-CEDH/.test(descTedh) && /web_search/.test(descTedh) && /no es una norma/.test(descTedh) && /no es oficial/.test(descTedh), 'TEDH: la descripción separa el permiso del CENDOJ, prohíbe buscar personas, pide citar la fuente, descarta la búsqueda web y dice que no es norma ni la traducción oficial');
+  ok(/tedh_pedir_permiso/.test(init.result.instructions) && /las del TEDH, en HUDOC/.test(init.result.instructions) && !/El TEDH no está en este conector/.test(init.result.instructions), 'TEDH: las instrucciones remiten a tedh_pedir_permiso y la REGLA WEB lo incluye');
+  ok(htmlAmbitoTedh(html) && /Tribunal Europeo de Derechos Humanos/.test(textoAlt) && /TEDH/.test(textoAlt) && /HUDOC/.test(descElegir), 'TEDH: el formulario de ámbito, el texto alternativo y la descripción lo ofrecen');
+  ok(esquemaAmbito.tedh && esquemaAmbito.tedh.type === 'boolean', 'TEDH: boe_ambito_seleccionado admite "tedh"');
+  const ambitoTedh = JSON.parse((await pedir('tools/call', { name: 'boe_ambito_seleccionado', arguments: { tedh: true } })).result.content[0].text);
+  ok(ambitoTedh.ambito_elegido_por_el_usuario.length === 1 && /tedh_pedir_permiso/.test(ambitoTedh.ambito_elegido_por_el_usuario[0]) && /no legislación/.test(ambitoTedh.ambito_elegido_por_el_usuario[0]), 'TEDH: elegirlo en el formulario remite a su permiso');
+  // El permiso del CENDOJ (concedido arriba y luego retirado) nunca vale para HUDOC; se concede uno y no el otro.
+  await llamarSrv('cendoj_pedir_permiso', { motivo: 'prueba cruzada' });
+  await llamarSrv('cendoj_permiso_respuesta', { autorizado: true });
+  const tedhTrasCendoj = await llamarSrv('tedh_pedir_permiso', { motivo: 'asunto 12345/20' });
+  ok(!/^YA AUTORIZADO/.test(String(tedhTrasCendoj.permiso_tedh)) && /ESPERA/.test(tedhTrasCendoj.instruccion) && /NO vale para HUDOC/.test(tedhTrasCendoj.instruccion) && /pregúntale SIEMPRE también por texto/.test(tedhTrasCendoj.instruccion), 'TEDH: con el CENDOJ autorizado, HUDOC se sigue pidiendo aparte y por texto');
+  await llamarSrv('cendoj_permiso_respuesta', { autorizado: false });
+  const tedhNo = await llamarSrv('tedh_permiso_respuesta', { autorizado: false });
+  ok(/^DENEGADO/.test(tedhNo.permiso_tedh) && /NO abras HUDOC/.test(tedhNo.instruccion) && /Número de demanda/.test(tedhNo.instruccion), 'TEDH: denegado, no abre HUDOC y da las instrucciones al usuario');
+  for (const valor of ['true', 1, {}]) {
+    await llamarSrv('tedh_pedir_permiso', {});
+    const r = await llamarSrv('tedh_permiso_respuesta', { autorizado: valor });
+    ok(/^DENEGADO/.test(r.permiso_tedh), `TEDH: autorizado = ${JSON.stringify(valor)} (no es true) no activa el permiso`);
+  }
+  const tedhSuelto = await llamarSrv('tedh_permiso_respuesta', { autorizado: true });
+  ok(/^RECHAZADO/.test(tedhSuelto.permiso_tedh), 'TEDH (B9): una respuesta sin petición pendiente NO autoriza');
+  await llamarSrv('tedh_pedir_permiso', { motivo: 'asunto 12345/20' });
+  const tedhSi = await llamarSrv('tedh_permiso_respuesta', { autorizado: true });
+  ok(/^AUTORIZADO/.test(tedhSi.permiso_tedh) && /hudoc\.echr\.coe\.int\/spa/.test(tedhSi.instruccion) && /la consulta la realizas tú/.test(tedhSi.instruccion) && /descargas masivas/.test(tedhSi.instruccion) && /no vuelvas a llamar a tedh_pedir_permiso/.test(tedhSi.instruccion), 'TEDH: autorizado, habilita HUDOC hasta cerrar Claude Desktop con sus límites');
+  const cendojTrasTedh = await llamarSrv('cendoj_pedir_permiso', { motivo: 'cruzada' });
+  ok(!/^YA AUTORIZADO/.test(String(cendojTrasTedh.permiso_cendoj)), 'TEDH: el permiso de HUDOC no autoriza el CENDOJ');
+  await llamarSrv('cendoj_permiso_respuesta', { autorizado: false });
+  const tedhOtra = await llamarSrv('tedh_pedir_permiso', {});
+  ok(/^YA AUTORIZADO/.test(tedhOtra.permiso_tedh) && tedhOtra.ventana_ofrecida === null && /NO le vuelvas a pedir permiso/.test(tedhOtra.instruccion), 'TEDH: ya autorizado, no vuelve a preguntar');
+  const tedhRetirado = await llamarSrv('tedh_permiso_respuesta', { autorizado: false });
+  ok(/^RETIRADO/.test(tedhRetirado.permiso_tedh) && !/^YA AUTORIZADO/.test(String((await llamarSrv('tedh_pedir_permiso', {})).permiso_tedh)), 'TEDH: «No autorizar» retira el permiso');
+  await llamarSrv('tedh_permiso_respuesta', { autorizado: false });
 
   console.log('\n4) Llamada real a la API del BOE');
   const call = await pedir('tools/call', { name: 'boe_ficha_norma', arguments: { id: 'BOE-A-1995-25444' } });
