@@ -21,7 +21,7 @@ ok(txt.startsWith('Trabajas sobre derecho español.') && !/INSTRUCCIONES PARA PE
 if (md) ok(seccion1 !== undefined && seccion1.trim() === txt, 'el .txt es idéntico a la sección 1 de docs/instrucciones-proyecto.md');
 else console.log('  (sin docs/instrucciones-proyecto.md: no se compara la copia)');
 ok(txt.length <= MAXIMO, `cabe en el cuadro de Claude Desktop (${txt.length} caracteres, máximo ${MAXIMO})`);
-const herramientas = ['boe_elegir_ambito', 'boe_verificar_cita', 'boe_tc_buscar_sentencias', 'euskadi_buscar_normativa', 'ue_buscar_normas', 'ue_ficha_norma', 'ue_texto_articulo', 'cendoj_pedir_permiso', 'boe_verificar_escrito', 'tedh_pedir_permiso'];
+const herramientas = ['boe_elegir_ambito', 'boe_verificar_cita', 'boe_tc_buscar_sentencias', 'euskadi_buscar_normativa', 'ue_buscar_normas', 'ue_ficha_norma', 'ue_texto_articulo', 'cendoj_pedir_permiso', 'boe_verificar_escrito', 'tedh_pedir_permiso', 'tjue_pedir_permiso'];
 const faltan = herramientas.filter((h) => !txt.includes(h));
 ok(faltan.length === 0, `nombra las herramientas clave${faltan.length ? ' (faltan: ' + faltan.join(', ') + ')' : ''}`);
 ok(/punto de partida probable/.test(txt) && /indexAN\.jsp/.test(txt) && /url_doue/.test(txt), 'mantiene la regla de espera del ámbito, el enlace bueno del CENDOJ y el DOUE como texto auténtico');

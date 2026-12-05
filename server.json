@@ -2,13 +2,13 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.jllfontan-bot/consulta-boletines-oficiales",
   "title": "Consulta Boletines Oficiales - Legislación consolidada",
-  "description": "Legislación, TC, BORME, BOPV y UE con citas verificadas; TEDH con tu navegador y permiso",
-  "version": "1.7.4",
+  "description": "Legislación, TC, BORME, BOPV y UE con citas; TEDH y TJUE con tu navegador y permiso",
+  "version": "1.7.5",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/jllfontan-bot/consulta-boletines-oficiales-mcp/releases/download/v1.7.4/consulta-boletines-oficiales-v1.7.4.mcpb",
-      "fileSha256": "d58369f7d7b01fe549c4e50163bb8b44081f96424ac0c6be47ced979f0237f66",
+      "identifier": "https://github.com/jllfontan-bot/consulta-boletines-oficiales-mcp/releases/download/v1.7.5/consulta-boletines-oficiales-v1.7.5.mcpb",
+      "fileSha256": "76b830fd3288343d0387664673303c75cb7ee1ccdca7fe33a4dab9ab3db09c01",
       "transport": {
         "type": "stdio"
       }

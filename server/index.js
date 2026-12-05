@@ -94,6 +94,7 @@ const HTML_AMBITO = `<!DOCTYPE html>
     <label><input type="checkbox" name="ue"> Unión Europea (reglamentos, directivas y decisiones, vía EUR-Lex)</label>
     <label><input type="checkbox" name="cendoj"> Resto de jurisprudencia (CENDOJ — solo si lo autorizas en una ventana aparte)</label>
     <label><input type="checkbox" name="tedh"> Tribunal Europeo de Derechos Humanos (HUDOC — solo si lo autorizas en una ventana aparte)</label>
+    <label><input type="checkbox" name="tjue"> Tribunal de Justicia de la UE, jurisprudencia (solo si lo autorizas en una ventana aparte)</label>
   </fieldset>
   <fieldset>
     <legend>Comunidad autónoma (opcional, una o varias)</legend>
@@ -144,13 +145,14 @@ const HTML_AMBITO = `<!DOCTYPE html>
     var ue = document.querySelector('input[name="ue"]').checked;
     var cendoj = document.querySelector('input[name="cendoj"]').checked;
     var tedh = document.querySelector('input[name="tedh"]').checked;
+    var tjue = document.querySelector('input[name="tjue"]').checked;
     var comunidades = Array.prototype.map.call(
       document.querySelectorAll('input[name="ccaa"]:checked'),
       function (el) { return el.value; }
     );
     enviarPeticion('tools/call', {
       name: 'boe_ambito_seleccionado',
-      arguments: { boe: boe, tc: tc, ue: ue, cendoj: cendoj, tedh: tedh, comunidades: comunidades },
+      arguments: { boe: boe, tc: tc, ue: ue, cendoj: cendoj, tedh: tedh, tjue: tjue, comunidades: comunidades },
     }).then(function () {
       estado.textContent = 'Selección enviada. Sigue la conversación con Claude.';
     }).catch(function () {
@@ -184,7 +186,7 @@ function textoAmbitoFallback(conFormulario = true) {
   }
   return (
     'Se ha ofrecido al usuario un formulario para elegir el ámbito de búsqueda (BOE, Tribunal Constitucional, ' +
-    'Unión Europea, CENDOJ, TEDH, comunidad autónoma), pero puede que su cliente no lo muestre (en Claude Desktop con ' +
+    'Unión Europea, CENDOJ, TEDH, TJUE, comunidad autónoma), pero puede que su cliente no lo muestre (en Claude Desktop con ' +
     'una extensión local a veces no se ve), y desde aquí no se puede saber. ' + pregunta +
     'Vale la que llegue primero: el formulario (vía boe_ambito_seleccionado) o su respuesta escrita. ' + REGLA_ESPERA_AMBITO
   );
@@ -203,7 +205,7 @@ function textoAmbitoFallback(conFormulario = true) {
 /* pregunta en texto. Ninguna vía sustituye a la respuesta explícita.    */
 /* ------------------------------------------------------------------ */
 
-const VERSION = '1.7.4'; // debe coincidir con manifest.json (lo comprueba test/protocolo.js)
+const VERSION = '1.7.5'; // debe coincidir con manifest.json (lo comprueba test/protocolo.js)
 
 const RESOURCE_CENDOJ_URI = 'ui://boe-consolidada/cendoj-permiso.html';
 
@@ -415,8 +417,8 @@ const DESCARGA_PDF_CENDOJ =
 // resoluciones de prensa antes de pedir el ámbito y el permiso del CENDOJ.
 const REGLA_WEB_JURISPRUDENCIA =
   'REGLA WEB: ante CUALQUIER petición de jurisprudencia (también «busca lo más reciente sobre X»), lo PRIMERO es el ámbito (boe_elegir_ambito) y, para Supremo/Audiencias, ' +
-  'el permiso del CENDOJ (para el TEDH, el de HUDOC); está PROHIBIDO buscar en la web general, abrir noticias, blogs o resúmenes, o nombrar resoluciones, números, fechas o doctrina antes de verificarlos ' +
-  'en el CENDOJ (las del TC, con boe_tc_*; las del TEDH, en HUDOC), ni como «adelanto» ni con el aviso de «sin verificar».';
+  'el permiso del CENDOJ (para el TEDH, el de HUDOC; para el Tribunal de Justicia de la UE, el suyo); está PROHIBIDO buscar en la web general, abrir noticias, blogs o resúmenes, o nombrar resoluciones, números, fechas o doctrina antes de verificarlos ' +
+  'en el CENDOJ (las del TC, con boe_tc_*; las del TEDH, en HUDOC; las del TJUE, en InfoCuria o EUR-Lex), ni como «adelanto» ni con el aviso de «sin verificar».';
 
 const LIMITES_CENDOJ =
   'LÍMITES (aviso legal y Reglamento 3/2010 del CGPJ): solo las consultas puntuales necesarias para lo que el usuario ha pedido, con una pausa entre ellas; ' +
@@ -562,6 +564,87 @@ const REGLA_TEDH =
   '(si ya escribió un «autorizo» para HUDOC/TEDH, basta; si no, tedh_pedir_permiso, que también pregunta por texto; la del CENDOJ no vale), la consulta la haces TÚ en ' + URL_HUDOC + ', ' +
   'puntual, sin barridos ni copiar o redistribuir sentencias, nunca por nombre de personas físicas (por número de demanda, ECLI o materia); sin navegador o sin permiso, enlace e instrucciones. ' +
   'No nombres ninguna sentencia del TEDH que no hayas leído en HUDOC en esta conversación; no es legislación; lo auténtico es inglés/francés y la traducción al castellano no es oficial.';
+
+/* ------------------------------------------------------------------ */
+/* TJUE: igual que el CENDOJ y HUDOC, con su propio permiso (05/12/2026) */
+/* El conector NUNCA consulta CURIA ni EUR-Lex para jurisprudencia: solo */
+/* pide el permiso; consulta Claude con su navegador. El Tribunal permite */
+/* reproducir sus resoluciones citando la fuente (curia.europa.eu,      */
+/* «Derechos de autor»); InfoCuria pide decir además que el texto no es */
+/* auténtico y que es gratuito.                                         */
+/* ------------------------------------------------------------------ */
+
+const RESOURCE_TJUE_URI = 'ui://boe-consolidada/tjue-permiso.html';
+const URL_INFOCURIA = 'https://infocuria.curia.europa.eu/';
+const URL_EURLEX_CELEX = 'https://eur-lex.europa.eu/legal-content/ES/TXT/?uri=CELEX:';
+
+const HTML_TJUE = htmlPermisoNavegador({
+  titulo: '¿Autorizas que Claude consulte la jurisprudencia del Tribunal de Justicia de la UE?',
+  intro: 'Claude quiere abrir la base de jurisprudencia del Tribunal de Justicia de la Unión Europea (InfoCuria y EUR-Lex), con su navegador, y hacer la consulta en tu nombre.',
+  peque:
+    'Es una consulta puntual, no una descarga sistemática. El Tribunal permite reproducir sus resoluciones citando la fuente; el texto de la web no es el auténtico. Claude solo hará las consultas necesarias para lo que le pides y no buscará por nombres de personas. Este conector no accede a esas webs para la jurisprudencia. La autorización vale hasta que cierres Claude Desktop: mientras tanto Claude no te la volverá a pedir en cada consulta.',
+  botonSi: 'Autorizar la consulta al TJUE',
+  clave: 'permiso_tjue',
+  tituloYa: 'Consulta al TJUE ya autorizada',
+  cliente: 'boe-consolidada-tjue',
+  textoSi: 'Autorizo que consultes la jurisprudencia del Tribunal de Justicia de la UE con tu navegador, con consultas puntuales, hasta que cierre Claude Desktop.',
+  textoNo: 'No autorizo la consulta al TJUE. No lo abras: dame el enlace y las instrucciones para hacerlo yo.',
+  herramientaRespuesta: 'tjue_permiso_respuesta',
+  estadoNo: 'No autorizado. Claude no abrirá la base de jurisprudencia del TJUE.',
+});
+
+const LIMITES_TJUE =
+  'LÍMITES: consultas puntuales, de una en una y con pausa; sin barridos, listados ni descargas masivas, y sin aceptar cookies no esenciales. ' +
+  'Busca por número de asunto, ECLI, CELEX o materia, NUNCA por el nombre de una persona física. ' +
+  `Localiza en InfoCuria (${URL_INFOCURIA}) y lee en EUR-Lex (${URL_EURLEX_CELEX}…), solo con una herramienta de navegación real (p. ej. Claude en Chrome, disponible solo en los planes de pago de Claude y solo en Google Chrome); ` +
+  'la búsqueda web general (web_search/web_fetch) nunca vale, ni con autorización. ' +
+  'Cita pasajes breves que hayas leído, con su número de apartado, y la fuente «Tribunal de Justicia de la Unión Europea»; di que el texto es gratuito y NO auténtico (lo auténtico es la Recopilación de la Jurisprudencia) y, si la página dice «Edición provisional», dilo. ' +
+  'Una sentencia, un auto o unas conclusiones del TJUE no son una norma: di cuál de las tres es y da su asunto, ECLI y el enlace tal como aparece, nunca construido de memoria. ' +
+  'Sin haber verificado una resolución del TJUE con ese navegador, no la nombres ni afirmes nada de ella.';
+
+const DURACION_PERMISO_TJUE =
+  'Una vez concedido, el permiso vale hasta que el usuario cierre Claude Desktop: no vuelvas a llamar a tjue_pedir_permiso ni a preguntarle en cada consulta; ' +
+  'si el usuario lo retira, deja de consultar. El permiso del TJUE no vale para el CENDOJ ni para HUDOC, ni al revés.';
+
+const INSTRUCCIONES_TJUE_USUARIO =
+  `da el enlace ${URL_INFOCURIA} y las instrucciones para que lo consulte él: escribir en el buscador el número de asunto (p. ej. C-000/00) o el ECLI y pulsar «Iniciar la búsqueda»; ` +
+  'en el asunto, el enlace «EUR-Lex» abre el texto, con la lista de lenguas disponibles.';
+
+const PREGUNTA_TJUE = '¿Autorizas que consulte la jurisprudencia del Tribunal de Justicia de la UE (InfoCuria y EUR-Lex) con mi navegador';
+
+function textoTjueYaAutorizado() {
+  return (
+    'El usuario YA autorizó en esta sesión de Claude Desktop que consultes la jurisprudencia del TJUE con tu navegador: NO le vuelvas a pedir permiso ni le preguntes, ' +
+    'y no vuelvas a llamar a esta herramienta hasta que cierre la aplicación; sigue con la consulta. La consulta la realizas tú, en su nombre ' +
+    '(esta extensión no accede a esas webs para la jurisprudencia). ' + LIMITES_TJUE
+  );
+}
+
+function textoTjuePedirFallback(motivo, conVentana = true) {
+  const que = motivo ? ` para: ${motivo}` : '';
+  const comun =
+    'Si el usuario autoriza, la consulta la haces tú con tu navegador, en su nombre. ' +
+    'Si no autoriza, o no tienes navegador, NO abras la base de jurisprudencia ni la sustituyas por una búsqueda web general: ' + INSTRUCCIONES_TJUE_USUARIO + ' ' +
+    LIMITES_TJUE;
+  if (!conVentana) {
+    return 'Este cliente no admite ventanas: pregunta por texto, en un mensaje corto y literal: ' +
+      `"${PREGUNTA_TJUE}${que}? Responde sí o no." y espera su "sí" explícito. ` + comun;
+  }
+  return (
+    'Se ha ofrecido al usuario una ventana para autorizar o denegar que consultes la jurisprudencia del TJUE, pero puede que su cliente no la muestre (desde aquí no se puede saber). ' +
+    'Si el usuario YA había escrito en esta conversación un «autorizo» explícito para consultar el TJUE, eso basta: no esperes la ventana ni vuelvas a preguntar. Si no, ' +
+    `pregúntale SIEMPRE también por texto, en un mensaje corto y literal: "${PREGUNTA_TJUE}${que}? Responde sí o no." ` +
+    'y ESPERA su respuesta antes de navegar: solo cuenta como autorización un "sí/autorizo" explícito (por la ventana, que llegará como mensaje suyo, o por texto). ' +
+    'Silencio, evasivas o "sigue" sin más NO son autorización. Un «autorizo» para el CENDOJ o para HUDOC NO vale para el TJUE. ' +
+    DURACION_PERMISO_TJUE + ' ' + comun
+  );
+}
+
+// Para `instructions` (corta: el resto va en la descripción de tjue_pedir_permiso y en sus respuestas).
+const REGLA_TJUE =
+  'TJUE (Tribunal de Justicia de la UE): el conector NO consulta su jurisprudencia (ue_* es solo normativa). Igual que el CENDOJ: con navegador real y autorización explícita ' +
+  '(si ya escribió un «autorizo» para el TJUE, basta; si no, tjue_pedir_permiso, que también pregunta por texto; las del CENDOJ y HUDOC no valen), la consulta la haces TÚ en InfoCuria y EUR-Lex, ' +
+  'por asunto o ECLI, nunca por nombres de personas. No nombres ninguna resolución del TJUE que no hayas leído en esta conversación; no es legislación; el texto de la web no es el auténtico.';
 
 /* ------------------------------------------------------------------ */
 /* Definición de herramientas                                          */
@@ -875,7 +958,7 @@ const TOOLS = [
     name: 'boe_elegir_ambito',
     annotations: { title: 'Elegir el ámbito de la búsqueda', readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     description:
-      'Ofrece al usuario un formulario para elegir el ámbito de una investigación jurídica abierta: BOE, Tribunal Constitucional, Unión Europea, CENDOJ, Tribunal Europeo de Derechos Humanos (HUDOC), y/o una o varias comunidades autónomas. Llámala ANTES de buscar nada cuando la petición sea una investigación abierta ("qué dice la normativa sobre X"), nunca para una cita concreta ya identificada (usa boe_verificar_cita/euskadi_verificar_cita directamente en ese caso). No le pases argumentos. En clientes que admiten formularios interactivos (MCP Apps) se ofrece un formulario, pero puede que el cliente no lo muestre (el servidor no puede saberlo): haz SIEMPRE también la pregunta en texto, corta y literal, que trae el resultado. Espera la respuesta (formulario o texto) antes de llamar a cualquier otra herramienta de búsqueda. ' + REGLA_ESPERA_AMBITO,
+      'Ofrece al usuario un formulario para elegir el ámbito de una investigación jurídica abierta: BOE, Tribunal Constitucional, Unión Europea, CENDOJ, Tribunal Europeo de Derechos Humanos (HUDOC), Tribunal de Justicia de la UE, y/o una o varias comunidades autónomas. Llámala ANTES de buscar nada cuando la petición sea una investigación abierta ("qué dice la normativa sobre X"), nunca para una cita concreta ya identificada (usa boe_verificar_cita/euskadi_verificar_cita directamente en ese caso). No le pases argumentos. En clientes que admiten formularios interactivos (MCP Apps) se ofrece un formulario, pero puede que el cliente no lo muestre (el servidor no puede saberlo): haz SIEMPRE también la pregunta en texto, corta y literal, que trae el resultado. Espera la respuesta (formulario o texto) antes de llamar a cualquier otra herramienta de búsqueda. ' + REGLA_ESPERA_AMBITO,
     inputSchema: { type: 'object', properties: {} },
     _meta: { ui: { resourceUri: RESOURCE_AMBITO_URI } },
   },
@@ -891,6 +974,7 @@ const TOOLS = [
         ue: { type: 'boolean' },
         cendoj: { type: 'boolean' },
         tedh: { type: 'boolean' },
+        tjue: { type: 'boolean' },
         comunidades: { type: 'array', items: { type: 'string' } },
       },
     },
@@ -942,6 +1026,26 @@ const TOOLS = [
     },
     _meta: { ui: { visibility: ['app'] } },
   },
+  {
+    name: 'tjue_pedir_permiso',
+    description:
+      'REGLA DE ORO: sin haber verificado una resolución del Tribunal de Justicia de la Unión Europea (Tribunal de Justicia o Tribunal General) con tu navegador NO puedes afirmar NADA de ella — ni asunto, ni fecha, ni ECLI, ni contenido, ni "de memoria" ni "porque está muy citada". OBLIGATORIA antes de abrir InfoCuria o una resolución en EUR-Lex por PRIMERA VEZ en esta sesión de Claude Desktop, salvo que el usuario ya haya escrito en esta conversación un «autorizo» explícito para consultar el TJUE (un «autorizo» para el CENDOJ o para HUDOC NO vale): ofrece una ventana de confirmación que puede no verse. Antes de llamarla, di en una frase qué vas a buscar y pásalo en "motivo". Después pregúntale SIEMPRE también por texto («' + PREGUNTA_TJUE + '? Responde sí o no.») y ESPERA la respuesta; si no autoriza, no responde o no tienes navegador, da el enlace ' + URL_INFOCURIA + ' con instrucciones. Una vez concedido, el permiso vale hasta que el usuario cierre Claude Desktop. Esta herramienta NO consulta nada: solo pide el permiso. Las herramientas ue_* son de normativa, no de jurisprudencia. ' + LIMITES_TJUE,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        motivo: { type: 'string', description: 'Qué vas a buscar en la jurisprudencia del TJUE y por qué, en una frase (se muestra al usuario en la ventana).' },
+      },
+    },
+    annotations: { title: 'Pedir permiso para consultar la jurisprudencia del TJUE', readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    _meta: { ui: { resourceUri: RESOURCE_TJUE_URI } },
+  },
+  {
+    name: 'tjue_permiso_respuesta',
+    annotations: { title: 'Respuesta al permiso del TJUE (uso interno)', readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    description: 'Uso interno de la ventana de tjue_pedir_permiso — no la llames directamente, ni la menciones al usuario.',
+    inputSchema: { type: 'object', properties: { autorizado: { type: 'boolean' } }, required: ['autorizado'] },
+    _meta: { ui: { visibility: ['app'] } },
+  },
 ];
 
 /* ------------------------------------------------------------------ */
@@ -968,6 +1072,9 @@ let cendojAutorizado = false;
 // Igual para HUDOC (TEDH), con su propio estado: un permiso no vale para el otro.
 let permisoTedhPendiente = false;
 let tedhAutorizado = false;
+// Igual para el TJUE.
+let permisoTjuePendiente = false;
+let tjueAutorizado = false;
 let avisoVersion = null; // texto del aviso de versión nueva (ver actualizacion.js)
 let avisosDados = 0;
 
@@ -1179,6 +1286,7 @@ async function ejecutar(name, args) {
       if (args.ue) partes.push('Unión Europea: reglamentos, directivas y decisiones (ue_*, fuente distinta del BOE; en castellano salvo que el usuario pida inglés)');
       if (args.cendoj) partes.push('CENDOJ, resto de jurisprudencia (el conector no accede a él. Si vas a consultarlo con tu navegador y aún no tienes su autorización en esta sesión de Claude Desktop, ANTES llama a cendoj_pedir_permiso y espera la autorización explícita del usuario (una vez concedida, no vuelvas a pedirla); si no autoriza o no tienes navegador, da instrucciones/enlace de la sección ENLACES de las instrucciones del proyecto)');
       if (args.tedh) partes.push('Tribunal Europeo de Derechos Humanos (HUDOC; el conector no accede a él. Si vas a consultarlo con tu navegador y aún no tienes su autorización en esta sesión de Claude Desktop, ANTES llama a tedh_pedir_permiso y espera la autorización explícita del usuario —la del CENDOJ no vale—; si no autoriza o no tienes navegador, da el enlace ' + URL_HUDOC + ' con instrucciones; sentencias, no legislación)');
+      if (args.tjue) partes.push('Tribunal de Justicia de la UE, jurisprudencia (el conector no la consulta. Si vas a consultarla con tu navegador y aún no tienes su autorización en esta sesión de Claude Desktop, ANTES llama a tjue_pedir_permiso y espera la autorización explícita del usuario —las del CENDOJ y HUDOC no valen—; si no autoriza o no tienes navegador, da el enlace ' + URL_INFOCURIA + ' con instrucciones; resoluciones, no legislación)');
       const comunidades = Array.isArray(args.comunidades) ? args.comunidades : [];
       if (comunidades.length) {
         const nombres = comunidades.map((c) => NOMBRES_COMUNIDADES[c] || c).join(', ');
@@ -1309,6 +1417,62 @@ async function ejecutar(name, args) {
         instruccion: 'NO abras HUDOC ni lo sustituyas por una búsqueda web general; ' + INSTRUCCIONES_HUDOC_USUARIO,
       };
     }
+    case 'tjue_pedir_permiso': {
+      const motivo = typeof args.motivo === 'string' ? args.motivo.trim().slice(0, 400) : '';
+      if (tjueAutorizado) {
+        return {
+          permiso_tjue: 'YA AUTORIZADO por el usuario (vale hasta cerrar Claude Desktop)',
+          ventana_ofrecida: null,
+          motivo: motivo || null,
+          instruccion: textoTjueYaAutorizado(),
+        };
+      }
+      permisoTjuePendiente = true;
+      return {
+        ventana_ofrecida: clienteAdmiteApps ? 'permiso para consultar el TJUE (puede que tu cliente no la muestre: pregunta también por texto)' : null,
+        motivo: motivo || null,
+        instruccion: textoTjuePedirFallback(motivo, clienteAdmiteApps),
+      };
+    }
+    case 'tjue_permiso_respuesta': {
+      // Mismas salvaguardas que cendoj_permiso_respuesta (1.6.1 y B9).
+      if (!clienteAdmiteApps) {
+        return {
+          permiso_tjue: 'RECHAZADO: este cliente no admite la ventana de permiso',
+          instruccion:
+            'Esta herramienta es solo para la ventana de tjue_pedir_permiso y tu cliente no la muestra: no la llames nunca. El permiso se pide por texto: pregunta al usuario y espera su "sí" explícito en la conversación antes de navegar.',
+        };
+      }
+      if (!permisoTjuePendiente) {
+        if (tjueAutorizado && args.autorizado === false) {
+          tjueAutorizado = false;
+          return {
+            permiso_tjue: 'RETIRADO por el usuario',
+            instruccion: 'El usuario ha retirado el permiso: NO vuelvas a consultar el TJUE ni lo sustituyas por una búsqueda web general; ' + INSTRUCCIONES_TJUE_USUARIO,
+          };
+        }
+        return {
+          permiso_tjue: 'RECHAZADO: no hay ninguna petición de permiso pendiente',
+          instruccion:
+            'Esta herramienta es solo para la ventana de tjue_pedir_permiso, nunca se llama directamente ni por tu cuenta. Si de verdad necesitas consultar el TJUE, llama primero a tjue_pedir_permiso y espera la respuesta real del usuario.',
+        };
+      }
+      permisoTjuePendiente = false;
+      if (args.autorizado === true) {
+        tjueAutorizado = true;
+        return {
+          permiso_tjue: 'AUTORIZADO por el usuario, hasta que cierre Claude Desktop',
+          instruccion:
+            `Solo si dispones de una herramienta de navegación real (p. ej. Claude en Chrome, disponible solo en los planes de pago de Claude), puedes abrir ${URL_INFOCURIA} y EUR-Lex y hacer la consulta que anunciaste; con solo búsqueda web general NO tienes acceso: no busques, explícale que necesita instalar y conectar la extensión Claude en Chrome con Claude Desktop para que consultes tú, y ` +
+            INSTRUCCIONES_TJUE_USUARIO + ' Con navegador real, la consulta la realizas tú, en nombre del usuario y para su uso particular. ' +
+            DURACION_PERMISO_TJUE + ' ' + LIMITES_TJUE,
+        };
+      }
+      return {
+        permiso_tjue: 'DENEGADO por el usuario',
+        instruccion: 'NO consultes el TJUE ni lo sustituyas por una búsqueda web general; ' + INSTRUCCIONES_TJUE_USUARIO,
+      };
+    }
     default:
       throw new Error(`Herramienta desconocida: ${name}`);
   }
@@ -1344,7 +1508,7 @@ async function manejar(msg) {
         capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
         serverInfo: { name: 'boe-consolidada', version: VERSION },
         instructions:
-          'REGLA Nº 1, SIN EXCEPCIONES: si en ESTA conversación no has verificado una sentencia del Supremo, la Audiencia Nacional, los TSJ o las Audiencias en el CENDOJ con un navegador real, NO nombres ninguna: ni su número, ni ponente, fecha, ECLI o contenido, ni "la doctrina del Supremo (STS x/aaaa…)", ni "la muy conocida…", ni "me suena", ni como ejemplo, ni al ofrecer tu ayuda, ni "mientras tanto, de lo que recuerdo", ni "las fuentes secundarias dicen que trata de…", ni MIENTRAS ESPERAS la autorización del usuario para consultar el CENDOJ (en ese mensaje limítate a pedir el permiso; no describas la sentencia ni su materia). Cuando el usuario pida verificar una sentencia por su número, NO adelantes de qué trata: verifícala primero. Tampoco lo digas para negarte: ni "aunque me suene", ni "aunque la conozco", ni "aunque es muy citada" — di solo "no he podido verificarla". ' + REGLA_WEB_JURISPRUDENCIA + ' ' + REGLA_ALCANCE_JURISPRUDENCIA + ' ' + MATICES_LECTURA_CENDOJ + ' REGLA Nº 2: Claude en Chrome (la extensión de navegador que permitiría consultar el CENDOJ) solo está disponible en los planes de pago de Claude (Pro, Max, Team y Enterprise) y solo en Google Chrome; SIEMPRE que lo menciones al usuario, dilo en esa misma frase (p. ej. "Claude en Chrome, disponible solo en planes de pago"), y no se lo ofrezcas como solución sin decirlo. Puedes describir la materia sin citar sentencias y decir que la doctrina jurisprudencial hay que verificarla en el CENDOJ. Herramientas de consulta de legislación y jurisprudencia constitucional española: la colección consolidada del BOE (boe_*, estatal y autonómica en la medida en que el BOE la recoge), sentencias del Tribunal Constitucional publicadas en el BOE (boe_tc_*, distintas de la legislación — indícalo siempre), actos y anuncios de empresas publicados en el BORME (boe_borme_*, tampoco son legislación — indícalo; solo por denominación de la empresa: nunca busques ni recopiles información sobre personas físicas, cuyos nombres en el BORME son datos personales publicados solo para la publicidad mercantil) y, para el País Vasco específicamente, Open Data Euskadi/BOPV (euskadi_*, incluye Órdenes y Resoluciones que el BOE no tiene) y la normativa de la Unión Europea (ue_*: reglamentos, directivas y decisiones, en castellano o en inglés según el parámetro "idioma", desde CELLAR/EUR-Lex de la Oficina de Publicaciones de la UE — fuente distinta del BOE; su texto consolidado es documental, lo auténtico es el DOUE; nunca cambies de idioma sin decírselo al usuario). TEXTO DE UN ARTÍCULO: boe_texto_articulo y ue_texto_articulo devuelven el texto literal; si dices que das «el texto» del artículo, cópialo palabra por palabra y completo (lo omitido, con […]); si lo resumes, lo pasas a viñetas o lo explicas con tus palabras, di que es un resumen y no lo presentes como el texto. ' + REGLA_TEDH + ' COMUNIDADES AUTÓNOMAS (todas salvo el País Vasco, que tiene euskadi_*): ninguna otra ofrece API consultable. Para normativa autonómica que el BOE no recoge (Órdenes, Resoluciones, convocatorias), con navegador real empieza por la web de la Consejería competente, que suele dar la referencia exacta (fecha, número, boletín y página), y verifica y cita el texto en el boletín oficial de esa comunidad; su buscador, solo como alternativa, y nunca la búsqueda web general. Sin navegador, dilo y no improvises. No hay acceso a ninguna otra jurisprudencia (Supremo, Audiencias...): eso depende del CENDOJ, fuera de este conector. REGLA CENDOJ: el conector nunca accede al CENDOJ. Sin haber verificado una sentencia del Supremo/Audiencias en el CENDOJ, NO afirmes nada de ella (ni ponente, fecha, ECLI o contenido, ni de memoria): di que no has podido verificarla. "Navegador" significa una herramienta de navegación real (p. ej. la extensión Claude en Chrome), NUNCA la búsqueda web general (web_search/web_fetch): si solo dispones de búsqueda web, NO tienes acceso al CENDOJ ni a jurisprudencia que no sea del TC — no busques ni afirmes nada de ella; da el enlace https://www.poderjudicial.es/search/indexAN.jsp (SIEMPRE indexAN.jsp, NUNCA index.jsp: este último solo cubre el Tribunal Supremo) y las instrucciones para que lo consulte el usuario. Si tienes navegador real y el usuario quiere jurisprudencia del Supremo/Audiencias, ANTES de abrir poderjudicial.es por primera vez necesitas su autorización explícita: si ya ha escrito en esta conversación un «autorizo» explícito para el CENDOJ, basta; si no, llama a cendoj_pedir_permiso (ofrece una ventana de confirmación que puede no verse: pregunta SIEMPRE también por texto) y espera; una vez concedida vale hasta que cierre Claude Desktop: no vuelvas a pedirla en cada consulta. Con ella, la consulta la realizas TÚ con tu navegador, en nombre del usuario y para su uso particular (el conector sigue sin acceder al CENDOJ). LÍMITES de esa consulta, que siguen aunque no vuelvas a pedir permiso (aviso legal y Reglamento 3/2010 del CGPJ): solo las consultas puntuales necesarias para la petición concreta del usuario, con pausa entre ellas; NUNCA descargas masivas o en bloque, ni recorrer listados completos, ni conservar o redistribuir resoluciones, ni uso comercial; «al detalle» significa revisar a fondo lo que pidió, no hacer barridos. PDF de sentencias concretas: leerlas es lícito solo con el «sí» expreso del usuario a un LOTE de unas pocas, sin barridos. NO intentes descargar tú el PDF (el visor embebido lo bloquea), salvo que el usuario te lo pida expresamente. Antes de proponer un lote, abre cada resultado en el propio CENDOJ y toma su enlace directo openDocument tal como lo da el buscador (nunca construido ni de memoria; sin ese enlace, no la propongas). Propón SIEMPRE el lote con este RECUADRO fijo (varias sentencias en el mismo recuadro). ' + PLANTILLAS_LOTE_CENDOJ + '\nSu «ya están» es el «sí» al lote. NO pidas acceso a carpetas a mitad del chat (Claude Desktop lo deniega sin enseñar cuadro): Descargas conectada al chat o, si no, la variante B; si no quiere conectarla, que adjunte el PDF; nunca leas una carpeta no conectada; lee solo las del lote, cita solo lo leído y no las conserves ni redistribuyas; nunca presentes indexAN.jsp como enlace a una sentencia (abre el buscador): sin enlace directo, no pongas enlace y di que se busca por ECLI en indexAN.jsp, igual que si un enlace no abre; al terminar, recuerda que siguen en Descargas y que borrarlas es cosa del usuario; sin autorización, da el enlace e instrucciones. SIN NAVEGADOR REAL (p. ej. el Chat de Claude Desktop sin la extensión Claude en Chrome conectada): cuando el usuario pida jurisprudencia del Supremo/Audiencias, díselo con claridad en las primeras líneas — (1) esta extensión nunca accede al CENDOJ (Reglamento 3/2010 del CGPJ); solo puedes consultarlo tú, en su nombre y con su autorización expresa, si dispones de un navegador real; (2) ahora no dispones de él, y para que lo consultes tú debe instalar y conectar la extensión Claude en Chrome con Claude Desktop (SIEMPRE que la menciones, di que solo está disponible en los planes de pago de Claude —Pro, Max, Team y Enterprise— y solo en Google Chrome); (3) mientras tanto, el enlace y los pasos para consultarlo él mismo. Aviso: Claude en Chrome solo está disponible en los planes de pago de Claude (Pro, Max, Team y Enterprise) y solo en Google Chrome; si el usuario tiene el plan gratuito, no le insistas en instalarlo: dile que en su plan la consulta debe hacerla él mismo (enlace, campo «Nº Resolución» con el número tal cual y «Tipo de órgano: Tribunal Supremo», sin fecha) y que te pegue el resultado para que lo analices. No lo presentes como un fallo ni prometas hacerlo más tarde sin navegador. Y sin verificarla en el CENDOJ NO nombres ninguna sentencia concreta: ni por su número, ni "que te suena", ni "muy conocida", ni como ejemplo. Úsalas como ÚNICA fuente para cualquier afirmación sobre normas, artículos o sentencias del TC españoles, o sobre lo publicado en el BORME o la normativa de la UE. Nunca cites nada sin haberlo recuperado con estas herramientas, tampoco mientras esperas que el usuario elija el ámbito o autorice una consulta: en ese mensaje no nombres ninguna norma, acto de la UE ni sentencia concretos, ni como ejemplo ni como «punto de partida probable». Si ninguna herramienta devuelve resultados, dilo explícitamente en vez de contestar de memoria. Cada fuente indica su propio aviso de valor no oficial en cada respuesta.',
+          'REGLA Nº 1, SIN EXCEPCIONES: si en ESTA conversación no has verificado una sentencia del Supremo, la Audiencia Nacional, los TSJ o las Audiencias en el CENDOJ con un navegador real, NO nombres ninguna: ni su número, ni ponente, fecha, ECLI o contenido, ni "la doctrina del Supremo (STS x/aaaa…)", ni "la muy conocida…", ni "me suena", ni como ejemplo, ni al ofrecer tu ayuda, ni "mientras tanto, de lo que recuerdo", ni "las fuentes secundarias dicen que trata de…", ni MIENTRAS ESPERAS la autorización del usuario para consultar el CENDOJ (en ese mensaje limítate a pedir el permiso; no describas la sentencia ni su materia). Cuando el usuario pida verificar una sentencia por su número, NO adelantes de qué trata: verifícala primero. Tampoco lo digas para negarte: ni "aunque me suene", ni "aunque la conozco", ni "aunque es muy citada" — di solo "no he podido verificarla". ' + REGLA_WEB_JURISPRUDENCIA + ' ' + REGLA_ALCANCE_JURISPRUDENCIA + ' ' + MATICES_LECTURA_CENDOJ + ' REGLA Nº 2: Claude en Chrome (la extensión de navegador que permitiría consultar el CENDOJ) solo está disponible en los planes de pago de Claude (Pro, Max, Team y Enterprise) y solo en Google Chrome; SIEMPRE que lo menciones al usuario, dilo en esa misma frase (p. ej. "Claude en Chrome, disponible solo en planes de pago"), y no se lo ofrezcas como solución sin decirlo. Puedes describir la materia sin citar sentencias y decir que la doctrina jurisprudencial hay que verificarla en el CENDOJ. Herramientas de consulta de legislación y jurisprudencia constitucional española: la colección consolidada del BOE (boe_*, estatal y autonómica en la medida en que el BOE la recoge), sentencias del Tribunal Constitucional publicadas en el BOE (boe_tc_*, distintas de la legislación — indícalo siempre), actos y anuncios de empresas publicados en el BORME (boe_borme_*, tampoco son legislación — indícalo; solo por denominación de la empresa: nunca busques ni recopiles información sobre personas físicas, cuyos nombres en el BORME son datos personales publicados solo para la publicidad mercantil) y, para el País Vasco específicamente, Open Data Euskadi/BOPV (euskadi_*, incluye Órdenes y Resoluciones que el BOE no tiene) y la normativa de la Unión Europea (ue_*: reglamentos, directivas y decisiones, en castellano o en inglés según el parámetro "idioma", desde CELLAR/EUR-Lex de la Oficina de Publicaciones de la UE — fuente distinta del BOE; su texto consolidado es documental, lo auténtico es el DOUE; nunca cambies de idioma sin decírselo al usuario). TEXTO DE UN ARTÍCULO: boe_texto_articulo y ue_texto_articulo devuelven el texto literal; si dices que das «el texto» del artículo, cópialo palabra por palabra y completo (lo omitido, con […]); si lo resumes, lo pasas a viñetas o lo explicas con tus palabras, di que es un resumen y no lo presentes como el texto. ' + REGLA_TEDH + ' ' + REGLA_TJUE + ' COMUNIDADES AUTÓNOMAS (todas salvo el País Vasco, que tiene euskadi_*): ninguna otra ofrece API consultable. Para normativa autonómica que el BOE no recoge (Órdenes, Resoluciones, convocatorias), con navegador real empieza por la web de la Consejería competente, que suele dar la referencia exacta (fecha, número, boletín y página), y verifica y cita el texto en el boletín oficial de esa comunidad; su buscador, solo como alternativa, y nunca la búsqueda web general. Sin navegador, dilo y no improvises. No hay acceso a ninguna otra jurisprudencia (Supremo, Audiencias...): eso depende del CENDOJ, fuera de este conector. REGLA CENDOJ: el conector nunca accede al CENDOJ. Sin haber verificado una sentencia del Supremo/Audiencias en el CENDOJ, NO afirmes nada de ella (ni ponente, fecha, ECLI o contenido, ni de memoria): di que no has podido verificarla. "Navegador" significa una herramienta de navegación real (p. ej. la extensión Claude en Chrome), NUNCA la búsqueda web general (web_search/web_fetch): si solo dispones de búsqueda web, NO tienes acceso al CENDOJ ni a jurisprudencia que no sea del TC — no busques ni afirmes nada de ella; da el enlace https://www.poderjudicial.es/search/indexAN.jsp (SIEMPRE indexAN.jsp, NUNCA index.jsp: este último solo cubre el Tribunal Supremo) y las instrucciones para que lo consulte el usuario. Si tienes navegador real y el usuario quiere jurisprudencia del Supremo/Audiencias, ANTES de abrir poderjudicial.es por primera vez necesitas su autorización explícita: si ya ha escrito en esta conversación un «autorizo» explícito para el CENDOJ, basta; si no, llama a cendoj_pedir_permiso (ofrece una ventana de confirmación que puede no verse: pregunta SIEMPRE también por texto) y espera; una vez concedida vale hasta que cierre Claude Desktop: no vuelvas a pedirla en cada consulta. Con ella, la consulta la realizas TÚ con tu navegador, en nombre del usuario y para su uso particular (el conector sigue sin acceder al CENDOJ). LÍMITES de esa consulta, que siguen aunque no vuelvas a pedir permiso (aviso legal y Reglamento 3/2010 del CGPJ): solo las consultas puntuales necesarias para la petición concreta del usuario, con pausa entre ellas; NUNCA descargas masivas o en bloque, ni recorrer listados completos, ni conservar o redistribuir resoluciones, ni uso comercial; «al detalle» significa revisar a fondo lo que pidió, no hacer barridos. PDF de sentencias concretas: leerlas es lícito solo con el «sí» expreso del usuario a un LOTE de unas pocas, sin barridos. NO intentes descargar tú el PDF (el visor embebido lo bloquea), salvo que el usuario te lo pida expresamente. Antes de proponer un lote, abre cada resultado en el propio CENDOJ y toma su enlace directo openDocument tal como lo da el buscador (nunca construido ni de memoria; sin ese enlace, no la propongas). Propón SIEMPRE el lote con este RECUADRO fijo (varias sentencias en el mismo recuadro). ' + PLANTILLAS_LOTE_CENDOJ + '\nSu «ya están» es el «sí» al lote. NO pidas acceso a carpetas a mitad del chat (Claude Desktop lo deniega sin enseñar cuadro): Descargas conectada al chat o, si no, la variante B; si no quiere conectarla, que adjunte el PDF; nunca leas una carpeta no conectada; lee solo las del lote, cita solo lo leído y no las conserves ni redistribuyas; nunca presentes indexAN.jsp como enlace a una sentencia (abre el buscador): sin enlace directo, no pongas enlace y di que se busca por ECLI en indexAN.jsp, igual que si un enlace no abre; al terminar, recuerda que siguen en Descargas y que borrarlas es cosa del usuario; sin autorización, da el enlace e instrucciones. SIN NAVEGADOR REAL (p. ej. el Chat de Claude Desktop sin la extensión Claude en Chrome conectada): cuando el usuario pida jurisprudencia del Supremo/Audiencias, díselo con claridad en las primeras líneas — (1) esta extensión nunca accede al CENDOJ (Reglamento 3/2010 del CGPJ); solo puedes consultarlo tú, en su nombre y con su autorización expresa, si dispones de un navegador real; (2) ahora no dispones de él, y para que lo consultes tú debe instalar y conectar la extensión Claude en Chrome con Claude Desktop (SIEMPRE que la menciones, di que solo está disponible en los planes de pago de Claude —Pro, Max, Team y Enterprise— y solo en Google Chrome); (3) mientras tanto, el enlace y los pasos para consultarlo él mismo. Aviso: Claude en Chrome solo está disponible en los planes de pago de Claude (Pro, Max, Team y Enterprise) y solo en Google Chrome; si el usuario tiene el plan gratuito, no le insistas en instalarlo: dile que en su plan la consulta debe hacerla él mismo (enlace, campo «Nº Resolución» con el número tal cual y «Tipo de órgano: Tribunal Supremo», sin fecha) y que te pegue el resultado para que lo analices. No lo presentes como un fallo ni prometas hacerlo más tarde sin navegador. Y sin verificarla en el CENDOJ NO nombres ninguna sentencia concreta: ni por su número, ni "que te suena", ni "muy conocida", ni como ejemplo. Úsalas como ÚNICA fuente para cualquier afirmación sobre normas, artículos o sentencias del TC españoles, o sobre lo publicado en el BORME o la normativa de la UE. Nunca cites nada sin haberlo recuperado con estas herramientas, tampoco mientras esperas que el usuario elija el ámbito o autorice una consulta: en ese mensaje no nombres ninguna norma, acto de la UE ni sentencia concretos, ni como ejemplo ni como «punto de partida probable». Si ninguna herramienta devuelve resultados, dilo explícitamente en vez de contestar de memoria. Cada fuente indica su propio aviso de valor no oficial en cada respuesta.',
       });
     }
     case 'notifications/initialized':
@@ -1372,11 +1536,16 @@ async function manejar(msg) {
             name: 'Ventana de permiso para consultar HUDOC (TEDH)',
             mimeType: 'text/html;profile=mcp-app',
           },
+          {
+            uri: RESOURCE_TJUE_URI,
+            name: 'Ventana de permiso para consultar la jurisprudencia del TJUE',
+            mimeType: 'text/html;profile=mcp-app',
+          },
         ],
       });
     case 'resources/read': {
       const uri = params && params.uri;
-      const paginas = { [RESOURCE_AMBITO_URI]: HTML_AMBITO, [RESOURCE_CENDOJ_URI]: HTML_CENDOJ, [RESOURCE_TEDH_URI]: HTML_TEDH };
+      const paginas = { [RESOURCE_AMBITO_URI]: HTML_AMBITO, [RESOURCE_CENDOJ_URI]: HTML_CENDOJ, [RESOURCE_TEDH_URI]: HTML_TEDH, [RESOURCE_TJUE_URI]: HTML_TJUE };
       if (!Object.prototype.hasOwnProperty.call(paginas, uri)) return responderError(id, -32602, `Recurso desconocido: ${uri}`);
       return responder(id, {
         contents: [{ uri, mimeType: 'text/html;profile=mcp-app', text: paginas[uri] }],
