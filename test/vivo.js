@@ -371,6 +371,42 @@ async function llamar(name, args) {
     ok(f.estado === esperado && a.clave.test(f.titulo || ''), `atajo UE ${a.siglas[0]} -> ${a.celex} (${f.estado}): ${String(f.titulo).slice(0, 70)}…`);
   }
 
+  // §6.2 del diseño (docs/diseno-herramientas-tjue.md): solo aserciones estructurales, nunca sobre el contenido
+  // jurídico (las ediciones provisionales cambian). Los estados distintos de OK no son isError: se leen en crudo.
+  console.log('\n── TJUE. Jurisprudencia del Tribunal de Justicia de la UE (CELLAR) — 1.8.0 ──');
+  const nTJUE = require('../server/nucleo.js');
+  const tjue = async (name, args) => { const r = await rpc('tools/call', { name, arguments: args }); return JSON.parse(r.result.content[0].text); };
+  const salidasTJUE = [];
+  const conTJUE = (o) => { salidasTJUE.push(o); return o; };
+  const fichaC29 = conTJUE(await tjue('ue_ficha_jurisprudencia', { referencia: 'C-29/25' }));
+  ok(fichaC29.estado === 'OK' && fichaC29.celex === '62025CJ0029' && fichaC29.ecli === 'ECLI:EU:C:2026:994' && fichaC29.tipo_documento === 'Sentencia' && fichaC29.resuelta_por === 'asunto', 'ficha del asunto C-29/25: CELEX, ECLI y tipo');
+  ok(Array.isArray(fichaC29.documentos_del_asunto) && fichaC29.documentos_del_asunto.filter((d) => d.celex === '62025CJ0029').length === 1, 'una sola resolución pese a la obra duplicada (do_not_index)');
+  ok(/^https:\/\/eur-lex\.europa\.eu\//.test(fichaC29.url || '') && /^https:\/\/curia\.europa\.eu\//.test(fichaC29.url_curia || ''), 'con url (EUR-Lex) y url_curia');
+  const fichaEcli = conTJUE(await tjue('ue_ficha_jurisprudencia', { referencia: 'ECLI:EU:C:2026:994' }));
+  ok(fichaEcli.estado === 'OK' && fichaEcli.celex === '62025CJ0029' && fichaEcli.resuelta_por === 'ecli', 'el ECLI resuelve al mismo CELEX');
+  const indiceC29 = conTJUE(await tjue('ue_texto_jurisprudencia', { referencia: '62025CJ0029' }));
+  ok(indiceC29.estado === 'OK' && indiceC29.modo === 'indice' && indiceC29.apartados_totales >= 1 && indiceC29.formato_origen === 'curia-html' && !('apartados' in indiceC29), `índice por defecto, sin texto de apartados (${indiceC29.apartados_totales} apartados, ${indiceC29.formato_origen})`);
+  const ap1C29 = conTJUE(await tjue('ue_texto_jurisprudencia', { referencia: '62025CJ0029', apartados: [1], fallo: true }));
+  const textoAp1 = ap1C29.apartados && ap1C29.apartados[0] && ap1C29.apartados[0].texto;
+  ok(ap1C29.estado === 'OK' && ap1C29.apartados.length === 1 && ap1C29.apartados[0].numero === 1 && textoAp1 && !/<[a-z\/]|&[a-z#0-9]+;/i.test(textoAp1), 'apartado 1: texto sin etiquetas ni entidades');
+  ok(ap1C29.fallo && Array.isArray(ap1C29.fallo.puntos) && ap1C29.fallo.puntos.length >= 1 && !/<[a-z\/]|&[a-z#0-9]+;/i.test(ap1C29.fallo.puntos.join(' ')) && typeof ap1C29.provisional === 'boolean', `fallo limpio y provisional booleano (${ap1C29.provisional})`);
+  const ap1B = conTJUE(await tjue('ue_texto_jurisprudencia', { referencia: '61990CJ0006', apartados: [1] }));
+  ok(ap1B.estado === 'OK' && ap1B.formato_origen === 'eurlex-antiguo' && ap1B.apartados[0].numero === 1, 'sentencia de 1991: formato eurlex-antiguo (cae del xhtml 404 al html)');
+  const ap1C = conTJUE(await tjue('ue_texto_jurisprudencia', { referencia: '62018CC0311', apartados: [1] }));
+  ok(ap1C.estado === 'OK' && ap1C.formato_origen === 'recopilacion-xhtml' && ap1C.tipo_documento === 'Conclusiones del Abogado General' && ap1C.apartados[0].numero === 1, 'conclusiones de 2019: formato recopilacion-xhtml');
+  const autoCO = conTJUE(await tjue('ue_texto_jurisprudencia', { referencia: '62019CO0123', apartados: [1] }));
+  ok(['IDIOMA_NO_DISPONIBLE', 'SIN_TEXTO'].includes(autoCO.estado) && !('apartados' in autoCO), `auto sin texto en castellano: ${autoCO.estado}, nunca texto en otra lengua`);
+  const noRes = conTJUE(await tjue('ue_ficha_jurisprudencia', { referencia: '62012CJ0415' }));
+  ok(noRes.estado === 'NO_RESUELTA' && !noRes.celex, '62012CJ0415: NO_RESUELTA (estudio, prueba 13)');
+  const busTJUE = conTJUE(await tjue('ue_buscar_jurisprudencia', { texto_es: 'hipoteca* abusiva*' }));
+  const resTJUE = busTJUE.resoluciones || [];
+  ok(resTJUE.length >= 1 && resTJUE.every((r) => nTJUE.RE_CELEX_TJUE.test(r.celex) && /^ECLI:EU:[CT]:\d{4}:\d+$/.test(r.ecli || '')), `búsqueda «hipoteca* abusiva*»: ${resTJUE.length} resultado(s), todos con CELEX de 11 caracteres (sin _SUM/_INF) y ECLI`);
+  const verMal = conTJUE(await tjue('ue_verificar_jurisprudencia', { referencia: 'C-29/25', ecli: 'ECLI:EU:C:2026:995' }));
+  ok(verMal.estado === 'DISCREPANCIA' && verMal.campo === 'ecli' && verMal.en_cellar === 'ECLI:EU:C:2026:994', 'verificar C-29/25 con el ECLI …:995: DISCREPANCIA de ECLI');
+  const verBien = conTJUE(await tjue('ue_verificar_jurisprudencia', { referencia: 'C-29/25', ecli: 'ECLI:EU:C:2026:994', tipo: 'sentencia', apartado: 1 }));
+  ok(verBien.estado === 'OK' && Array.isArray(verBien.apartados) && verBien.apartados[0].numero === 1 && verBien.apartados[0].texto,'verificar C-29/25 con su ECLI, tipo y apartado 1: OK con el texto del apartado');
+  ok(salidasTJUE.every((o) => o.fuente === nTJUE.FUENTE_TJUE && o.tipo === nTJUE.TIPO_TJUE && o.aviso === nTJUE.AVISO_TJUE && o.aviso !== nTJUE.AVISO_UE), 'toda salida del TJUE con fuente, tipo y aviso propios (nunca el AVISO_UE de normas)');
+
   console.log(`\n${'═'.repeat(60)}`);
   console.log(fallos === 0 ? `TODO CORRECTO${avisos ? ` (con ${avisos} aviso[s] a revisar)` : ''}` : `${fallos} FALLO(S)`);
   console.log('Revisa arriba, uno a uno, que cada título oficial corresponde a sus siglas.');

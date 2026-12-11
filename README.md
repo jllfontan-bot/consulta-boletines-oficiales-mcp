@@ -6,7 +6,8 @@
 Da a Claude acceso directo a la colección de legislación consolidada de la Agencia
 Estatal BOE, a las sentencias del Tribunal Constitucional publicadas en el BOE, a la
 normativa del BOPV (País Vasco) vía Open Data Euskadi y, desde la 1.7.0, a la
-normativa de la Unión Europea (CELLAR, la base de EUR-Lex), en castellano o inglés.
+normativa de la Unión Europea (CELLAR, la base de EUR-Lex), en castellano o inglés, y,
+desde la 1.8.0, a la jurisprudencia del Tribunal de Justicia de la UE, de la misma fuente.
 Ninguna otra fuente.
 
 - **Gratis**: ni la API del BOE, ni la de Open Data Euskadi, ni CELLAR piden clave, cuenta ni pago.
@@ -24,10 +25,10 @@ Ninguna otra fuente.
 0. **Si tienes la versión anterior, «BOE · Legislación consolidada» (1.6.0 o anterior), desinstálala antes**: Ajustes → Extensiones → la extensión → «…» → Desinstalar. Desde la 1.6.1 tiene otro nombre y otro autor, y Claude Desktop la trata como una extensión distinta: si no la desinstalas, quedan las dos, con las herramientas repetidas. Tu proyecto y tus conversaciones no se borran.
 1. Abre Claude Desktop → **Ajustes → Extensiones**.
 2. Pulsa **Ajustes avanzados** y busca la sección **Extension Developer**.
-3. **Install Extension…** y selecciona `consulta-boletines-oficiales-v<versión>.mcpb` (p. ej. `consulta-boletines-oficiales-v1.7.5.mcpb`; hasta la 1.6.0 se llamaba `boe-consolidada-v<versión>.mcpb`).
+3. **Install Extension…** y selecciona `consulta-boletines-oficiales-v<versión>.mcpb` (p. ej. `consulta-boletines-oficiales-v1.8.0.mcpb`; hasta la 1.6.0 se llamaba `boe-consolidada-v<versión>.mcpb`).
 4. Acepta y reinicia Claude.
 
-Debería aparecer «Consulta Boletines Oficiales - Legislación consolidada v<versión>» con 28 herramientas. Comprueba que ya no aparece «BOE · Legislación consolidada» (paso 0).
+Debería aparecer «Consulta Boletines Oficiales - Legislación consolidada v<versión>» con 30 herramientas. Comprueba que ya no aparece «BOE · Legislación consolidada» (paso 0).
 
 ### Alternativa sin .mcpb
 
@@ -106,9 +107,9 @@ práctica), lo intentan también contra Open Data Euskadi antes de darla por
 
 Las sentencias del TC se publican en el BOE por mandato legal — el conector las lee
 de ahí, no del CENDOJ (cuyas condiciones de reutilización exigen autorización previa
-del CGPJ). **Es jurisprudencia, no
-legislación** — cada respuesta lo deja explícito. Es la única jurisprudencia a la
-que este conector da acceso: nada del Supremo, Audiencias o Juzgados.
+del CGPJ, ver `docs/estudio-jurisprudencia.md`). **Es jurisprudencia, no
+legislación** — cada respuesta lo deja explícito. Con la del TJUE (más abajo), es la única
+jurisprudencia a la que este conector da acceso: nada del Supremo, Audiencias o Juzgados.
 
 | Herramienta | Para qué |
 |---|---|
@@ -157,7 +158,31 @@ respuesta lo dice (`IDIOMA_NO_DISPONIBLE`) y nunca sirve otro en su lugar.
 Cada resultado trae `url` (EUR-Lex) y `url_doue` (ELI del Diario Oficial de la UE, lo
 único auténtico, Reglamento (UE) n.º 216/2013). No cubre los Tratados ni la Carta de
 Derechos Fundamentales. La web de EUR-Lex no se consulta nunca (tiene cortafuegos
-anti-bots): solo se da como enlace.
+anti-bots): solo se da como enlace. Detalle en `docs/estudio-normativa-europea.md`.
+
+**Tribunal de Justicia de la UE (jurisprudencia) — desde la 1.8.0**
+
+Sentencias, autos y conclusiones de los Abogados Generales del Tribunal de Justicia y
+del Tribunal General, desde el mismo CELLAR (mismo host, solo GET). **Es
+jurisprudencia, no legislación**: su propia `fuente`, `tipo` y `aviso`, distintos de
+los de la normativa de la UE. El texto es documental (extraído por apartados, sin notas
+al pie): lo auténtico es la Recopilación de la Jurisprudencia, y las ediciones
+provisionales se señalan con `provisional: true`. Mismas lenguas que la normativa
+(`es`/`en`), y nunca cambia de lengua sin decirlo (`IDIOMA_NO_DISPONIBLE`).
+
+| Herramienta | Para qué |
+|---|---|
+| `ue_buscar_jurisprudencia` | Búsqueda por palabras del título en castellano y en inglés, con tipo (sentencia, auto, conclusiones), tribunal y años opcionales |
+| `ue_ficha_jurisprudencia` | Ficha por asunto («C-29/25»), ECLI o CELEX: fecha, formación, procedimiento, materias, órgano remitente y documentos del asunto, con enlaces a EUR-Lex y CURIA |
+| `ue_texto_jurisprudencia` | Índice de la resolución y, después, apartados concretos o el fallo: como máximo 10 apartados y 12 000 caracteres por llamada, con `siguiente` para seguir leyendo por tramos |
+| `ue_verificar_jurisprudencia` | Verifica una cita: que la resolución existe y que el ECLI, la fecha, el tipo y el apartado citados son los suyos |
+
+Busca por materia o por asunto, nunca por el nombre de personas físicas. Cada
+resultado trae `celex`, `ecli`, `asunto` y `url` (EUR-Lex); CURIA y EUR-Lex solo se
+enlazan, nunca se consultan. Cada resolución lleva su `atribucion`, con la forma que
+recomienda la Oficina de Publicaciones de la UE (ref. 2026-COP-330, 11/12/2026): «Fuente:
+EUR-Lex, CELEX …, © Unión Europea, https://eur-lex.europa.eu». Fuera: el Tribunal de la
+Función Pública, los dictámenes y el TEDH. Detalle en `docs/diseno-herramientas-tjue.md`.
 
 ### Cómo pedirlo
 
@@ -170,6 +195,8 @@ anti-bots): solo se da como enlace.
 > ¿El artículo 348 bis LSC sigue vigente y ha sido modificado?
 
 > Busca sentencias del Tribunal Constitucional publicadas la última semana de junio de 2024.
+
+> Comprueba que el apartado 45 de la sentencia del asunto C-29/25 dice lo que cita este escrito.
 
 Cada respuesta trae el identificador BOE, el enlace ELI y la fecha desde la que rige esa versión del precepto.
 
@@ -189,20 +216,19 @@ Cada respuesta trae el identificador BOE, el enlace ELI y la fecha desde la que 
 | Análisis (qué la modifica o deroga) | Hasta 24 horas, con la misma condición que el texto | Gana una entrada nueva cuando se publica una norma que modifica la consultada. |
 | Resultados de búsqueda | 6 horas | La más corta: el BOE publica normas nuevas todos los días, así que una caché de 24 horas podría esconder algo publicado esa misma mañana. |
 | Datos del BOPV (Open Data Euskadi) | Igual que el BOE, según el tipo de llamada | Misma lógica de caché, fuente distinta. |
+| Apartados extraídos de una resolución del TJUE | 24 horas si es edición provisional; 7 días si no | Se guarda la estructura ya extraída (apartados y fallo), no el documento original; una edición provisional puede cambiar. |
 
 En resumen: cuanto más caro de pedir y más estable es el dato, más dura la caché; cuanto más puede cambiar de un día para otro, más corta. Repreguntar sobre la misma norma —esta conversación, la siguiente, o después de reiniciar Claude Desktop— no vuelve a bajar el texto mientras la caché correspondiente siga viva y la norma no haya cambiado (al BOE solo se le piden los metadatos, como mucho cada 15 minutos). Nada de esto afecta a la vigencia real de una norma, solo a cuándo vuelve a comprobarla este conector contra la fuente. Si el disco no se puede escribir, sigue funcionando solo con la caché de memoria, sin romperse. **Sin conexión con el BOE** (o si el BOE da error), usa la copia guardada que tenga, pero lo dice: `actualizacion_comprobada: false` y un `aviso_actualizacion` con la fecha de la copia, y `boe_verificar_cita`/`boe_verificar_escrito` responden `TEXTO_SIN_COMPROBAR` en vez de `OK`. Sin copia guardada, da el error.
 
-**El texto consolidado no es oficial.** Lo dice el propio BOE: la consolidación integra las modificaciones en un solo texto para facilitar la consulta, pero para efectos jurídicos hay que ir a la publicación oficial. Lo mismo vale para el texto que reconstruye `euskadi_texto_norma` a partir de la API de Open Data Euskadi: para efectos jurídicos, el PDF/EPUB enlazado. Y para el texto consolidado de la UE: es un instrumento de documentación sin efecto jurídico; lo auténtico es el Diario Oficial de la UE (`url_doue`). Todas las respuestas incluyen su propio aviso.
+**El texto consolidado no es oficial.** Lo dice el propio BOE: la consolidación integra las modificaciones en un solo texto para facilitar la consulta, pero para efectos jurídicos hay que ir a la publicación oficial. Lo mismo vale para el texto que reconstruye `euskadi_texto_norma` a partir de la API de Open Data Euskadi: para efectos jurídicos, el PDF/EPUB enlazado. Y para el texto consolidado de la UE: es un instrumento de documentación sin efecto jurídico; lo auténtico es el Diario Oficial de la UE (`url_doue`); y, para la jurisprudencia del TJUE, la Recopilación de la Jurisprudencia. Todas las respuestas incluyen su propio aviso.
 
 **No cubre todo el derecho español.** Solo hay legislación consolidada estatal y autonómica *seleccionada* del BOE, más el BOPV del País Vasco. Fuera quedan reglamentos menores, la normativa de las otras 16 comunidades que no está en el BOE (sobre todo Órdenes y Resoluciones — ver más abajo), la normativa local y, del derecho de la UE, los Tratados y la Carta de Derechos Fundamentales. Cuando `boe_verificar_escrito` marca una cita como `NO_RESUELTA` **no significa que sea falsa**: significa que no está en esta colección. Hay que mirarla a mano.
 
 **Las Órdenes y la mayoría de Resoluciones autonómicas no están en el BOE, de ninguna comunidad — comprobado, no es una suposición.** El BOE cataloga la normativa autonómica "más relevante" (leyes, decretos), no las convocatorias anuales, exenciones o resoluciones de trámite. Para el País Vasco, `euskadi_buscar_normativa`/`euskadi_texto_norma` sí las tienen. Para el resto de comunidades, ese tipo de normativa hay que buscarlo en su boletín oficial o en la web de la consejería — no está aquí y no debería inventarse.
 
-**Jurisprudencia: solo el Tribunal Constitucional.** Este conector no toca el CENDOJ (sus condiciones de reutilización exigen autorización previa del CGPJ). Las sentencias del TC sí están disponibles, porque se publican en el propio BOE, no en el CENDOJ. Para cualquier otra sentencia (Supremo, Audiencias, Juzgados, Tribunal de Justicia de la UE, Tribunal Europeo de Derechos Humanos), si Claude la cita la está sacando de su memoria y puede ser inventada — no debería hacerlo. El CENDOJ, HUDOC (TEDH) y la jurisprudencia del Tribunal de Justicia de la UE solo los consulta Claude con su navegador y con tu permiso explícito, cada uno con el suyo; el conector no accede a ellos. **Para pedir jurisprudencia, hazlo siempre dentro de un proyecto con las instrucciones de `Texto_para_Claude_Desktop.txt` y con la extensión activada**: en un chat suelto, Claude puede buscar en la web y nombrar sentencias sin comprobarlas ni pedirte permiso.
+**Jurisprudencia: solo el Tribunal Constitucional y el Tribunal de Justicia de la UE.** Este conector no toca el CENDOJ (sus condiciones de reutilización exigen autorización previa del CGPJ — ver `docs/estudio-jurisprudencia.md`). Las sentencias del TC sí están disponibles, porque se publican en el propio BOE, no en el CENDOJ; las del TJUE, porque las publica la Oficina de Publicaciones de la UE en CELLAR. Para cualquier otra sentencia (Supremo, Audiencias, Juzgados, Tribunal Europeo de Derechos Humanos), si Claude la cita la está sacando de su memoria y puede ser inventada — no debería hacerlo. El CENDOJ y HUDOC (TEDH) solo los consulta Claude con su navegador y con tu permiso explícito, cada uno con el suyo; el conector no accede a ellos.
 
-**Ante una investigación abierta, Claude pregunta el ámbito antes de buscar.** No la restringe por defecto al BOE: te pregunta si quieres BOE, normativa de la Unión Europea, también jurisprudencia (TC, CENDOJ, TEDH, TJUE) y/o la normativa propia de alguna comunidad autónoma en concreto. Para lo que no tiene acceso automatizado (CENDOJ, HUDOC del TEDH, jurisprudencia del TJUE, cualquier comunidad salvo el País Vasco) te da instrucciones de rellenado o el enlace directo al buscador oficial (Aragón y La Rioja admiten el enlace ya relleno con el texto buscado) — nunca como llamada automática del conector.
-
-**Aviso de versión nueva (desde la 1.7.2).** Como mucho una vez cada 24 horas, el conector pregunta a `api.github.com` cuál es la última versión publicada de este repositorio, solo para avisarte si hay una nueva. No envía ningún dato tuyo ni de tus consultas, y no descarga ni instala nada: si hay versión nueva, te da el enlace. Se desactiva con la variable de entorno `BOE_CONSOLIDADA_SIN_AVISO_ACTUALIZACION=1` o creando el fichero vacío `~/.cache/boe-consolidada-mcp/sin-aviso-actualizacion`.
+**Ante una investigación abierta, Claude pregunta el ámbito antes de buscar.** No la restringe por defecto al BOE: te pregunta si quieres BOE, normativa de la Unión Europea, también jurisprudencia (TC, TJUE, CENDOJ, TEDH) y/o la normativa propia de alguna comunidad autónoma en concreto. Para lo que no tiene acceso automatizado (CENDOJ, HUDOC del TEDH, cualquier comunidad salvo el País Vasco) te da instrucciones de rellenado o el enlace directo al buscador oficial (Aragón y La Rioja admiten el enlace ya relleno con el texto buscado) — nunca como llamada automática del conector. Detalle completo en `docs/extension-busqueda-cendoj-ccaa.md`.
 
 **El verificador detecta el patrón «art. N + norma».** Coge enumeraciones («arts. 9, 10 y 11 del ET»), apartados («art. 24.2 CE») y ordinales («art. 348 bis»). No detecta citas por nombre de precepto sin número ni referencias implícitas del tipo «el artículo anterior».
 
@@ -248,7 +274,8 @@ castellano) o de la **GNU Affero General Public License** publicada por la Free 
 Foundation, versión 3 (ver [`LICENSE`](LICENSE)). Identificador SPDX:
 `EUPL-1.2 OR AGPL-3.0-only`. Las versiones de la extensión hasta la 1.6.0 se distribuyeron con la licencia MIT.
 
-La extensión no lleva componentes de terceros (solo módulos nativos de Node.js).
+La extensión no lleva componentes de terceros (solo módulos nativos de Node.js). La aplicación de
+escritorio de `app-windows/` tiene su propia licencia (MIT), indicada en su `package.json`.
 
 Se distribuye con la esperanza de que sea útil, pero **SIN NINGUNA GARANTÍA**, ni siquiera la
 garantía implícita de COMERCIABILIDAD o ADECUACIÓN A UN FIN DETERMINADO. Los datos proceden de la

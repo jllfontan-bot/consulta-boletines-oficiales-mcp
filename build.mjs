@@ -13,7 +13,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { deflateRawSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const RAIZ = dirname(fileURLToPath(import.meta.url));
 
@@ -137,7 +137,9 @@ const entradas = CONTENIDO.map((nombre) => {
 
 // El nombre del archivo lleva la versión (consulta-boletines-oficiales-v1.6.1.mcpb) para distinguir builds a simple vista.
 // Sin «boe» desde la 1.6.1: el nombre público no puede usar la sigla (consejo jurídico).
-const salida = join(RAIZ, process.argv[2] || `consulta-boletines-oficiales-v${manifiesto.version}.mcpb`);
+// resolve y no join: en Windows la carpeta temporal de test/build.js puede estar en otro disco
+// (C:) que el repositorio (D:), y path.relative devuelve entonces una ruta absoluta.
+const salida = resolve(RAIZ, process.argv[2] || `consulta-boletines-oficiales-v${manifiesto.version}.mcpb`);
 const zip = construirZip(entradas);
 writeFileSync(salida, zip);
 

@@ -90,7 +90,7 @@ async function clienteSinApps() {
   try {
     await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'sin-apps', version: '1' } });
     const nombres = (await rpc('tools/list', {})).result.tools.map((t) => t.name);
-    ok(nombres.length === 24, `lista 24 herramientas, sin las tres internas (${nombres.length})`);
+    ok(nombres.length === 27, `lista 27 herramientas, sin las tres internas (${nombres.length})`);
     ok(!nombres.includes('tedh_permiso_respuesta') && nombres.includes('tedh_pedir_permiso'), 'TEDH: no lista tedh_permiso_respuesta y sí tedh_pedir_permiso');
     ok(!nombres.includes('cendoj_permiso_respuesta') && !nombres.includes('boe_ambito_seleccionado'), 'no lista cendoj_permiso_respuesta ni boe_ambito_seleccionado');
     ok(nombres.includes('cendoj_pedir_permiso') && nombres.includes('boe_elegir_ambito'), 'sí lista cendoj_pedir_permiso y boe_elegir_ambito (con su texto alternativo)');
@@ -104,8 +104,6 @@ async function clienteSinApps() {
     ok(!/^YA AUTORIZADO/.test(String(otraVez.permiso_cendoj)), '1.7.2: sin ventana el servidor nunca se da por autorizado');
     const pedidoTedh = await llamar('tedh_pedir_permiso', { motivo: 'comprobar una sentencia del TEDH' });
     ok(pedidoTedh.ventana_ofrecida === null && /no admite ventanas/.test(pedidoTedh.instruccion) && /Responde sí o no/.test(pedidoTedh.instruccion) && /hudoc\.echr\.coe\.int/.test(pedidoTedh.instruccion), 'TEDH: sin ventana, tedh_pedir_permiso manda preguntar por texto');
-    const pedidoTjue = await llamar('tjue_pedir_permiso', {});
-    ok(!nombres.includes('tjue_permiso_respuesta') && pedidoTjue.ventana_ofrecida === null && /no admite ventanas/.test(pedidoTjue.instruccion) && /^RECHAZADO/.test((await llamar('tjue_permiso_respuesta', { autorizado: true })).permiso_tjue), 'TJUE: sin MCP Apps, pregunta por texto y no se autoriza solo');
     const autoSiTedh = await llamar('tedh_permiso_respuesta', { autorizado: true });
     ok(/^RECHAZADO/.test(autoSiTedh.permiso_tedh), 'TEDH: sin MCP Apps, una llamada directa con autorizado: true se RECHAZA');
     const ambito = await llamar('boe_ambito_seleccionado', { boe: true, cendoj: true });
@@ -162,7 +160,17 @@ const htmlAmbitoTedh = (h) => h.includes('name="tedh"') && /tedh: tedh/.test(h);
   const sinAnotar = tl.result.tools.filter((t) => !t.annotations || !t.annotations.title || typeof t.annotations.readOnlyHint !== 'boolean').map((t) => t.name);
   ok(sinAnotar.length === 0, `1.6.1: todas las herramientas llevan title y readOnlyHint${sinAnotar.length ? ' (faltan: ' + sinAnotar.join(', ') + ')' : ''}`);
   console.log('  herramientas:', nombres.join(', '));
-  ok(nombres.length === 28, `expone 28 herramientas (${nombres.length})`);
+  ok(nombres.length === 30, `expone 30 herramientas (${nombres.length})`);
+  // 1.8.0 (fase C del TJUE, en local): cuatro herramientas de jurisprudencia del TJUE, de solo lectura,
+  // que dicen que no son legislación; las instrucciones las presentan como fuente aparte.
+  const TJUE_HERR = ['ue_buscar_jurisprudencia', 'ue_ficha_jurisprudencia', 'ue_texto_jurisprudencia', 'ue_verificar_jurisprudencia'];
+  const tjueTools = TJUE_HERR.map((n) => tl.result.tools.find((t) => t.name === n));
+  ok(tjueTools.every((t) => t && t.annotations.readOnlyHint === true && t.annotations.destructiveHint === false && /NO legislación|NO es legislación/.test(t.description)), 'TJUE: las cuatro herramientas existen, son de solo lectura y dicen que no son legislación');
+  ok(tjueTools.slice(1).every((t) => t.inputSchema.required.includes('referencia')), 'TJUE: ficha, texto y verificar exigen "referencia"');
+  ok(/NO busques por el nombre de personas físicas/.test(tjueTools[0].description) && /texto_es/.test(tjueTools[0].description) && /texto_en/.test(tjueTools[0].description), 'TJUE: la búsqueda pide las dos lenguas y prohíbe buscar personas físicas');
+  ok(/SOLO el índice/.test(tjueTools[2].description) && /Recopilación de la Jurisprudencia/.test(tjueTools[2].description) && /nunca cambia de idioma solo/.test(tjueTools[2].description), 'TJUE: el texto da por defecto solo el índice, remite a la Recopilación y no cambia de idioma solo');
+  ok(/no corrijas la cita en silencio/.test(tjueTools[3].description) && /DISCREPANCIA/.test(tjueTools[3].description), 'TJUE: la verificación avisa de las discrepancias y no corrige en silencio');
+  ok(/ue_verificar_jurisprudencia/.test(init.result.instructions) && /Recopilación de la Jurisprudencia/.test(init.result.instructions) && /no nombres ninguna resolución \(asunto, ECLI/.test(init.result.instructions) && /las del TJUE, con ue_verificar_jurisprudencia/.test(init.result.instructions), 'TJUE: las instrucciones nombran las herramientas, la Recopilación, prohíben citar de memoria y la REGLA WEB incluye el TJUE');
   ok(nombres.includes('cendoj_pedir_permiso') && nombres.includes('cendoj_permiso_respuesta'), 'incluye las herramientas de permiso del CENDOJ');
   ok(nombres.includes('boe_verificar_escrito'), 'incluye el verificador de escritos');
   const borme = tl.result.tools.find((t) => t.name === 'boe_borme_buscar');
@@ -207,14 +215,19 @@ const htmlAmbitoTedh = (h) => h.includes('name="tedh"') && /tedh: tedh/.test(h);
   ok(html.includes('name="ue"') && /ue: ue/.test(html), '1.7.0: el formulario ofrece «Unión Europea» y la envía');
   const seleccionUE = JSON.parse((await pedir('tools/call', { name: 'boe_ambito_seleccionado', arguments: { ue: true } })).result.content[0].text);
   ok(seleccionUE.ambito_elegido_por_el_usuario.some((s) => /Unión Europea/.test(s) && /ue_\*/.test(s)), '1.7.0: la UE elegida se traduce a las herramientas ue_*');
+  ok(html.includes('name="tjue"') && /tjue: tjue/.test(html), 'TJUE: el formulario ofrece su casilla propia y la envía');
+  const seleccionTJUE = JSON.parse((await pedir('tools/call', { name: 'boe_ambito_seleccionado', arguments: { tjue: true } })).result.content[0].text);
+  ok(seleccionTJUE.ambito_elegido_por_el_usuario.length === 1 && /Tribunal de Justicia de la UE/.test(seleccionTJUE.ambito_elegido_por_el_usuario[0]) && /no legislación/.test(seleccionTJUE.ambito_elegido_por_el_usuario[0]), 'TJUE: elegido solo el TJUE, se traduce a sus herramientas sin mezclarlo con la normativa de la UE');
+  const esquemaAmbito = tl.result.tools.find((t) => t.name === 'boe_ambito_seleccionado').inputSchema.properties;
+  ok(esquemaAmbito.tjue && esquemaAmbito.tjue.type === 'boolean', 'TJUE: boe_ambito_seleccionado admite "tjue"');
   const textoAlt = JSON.parse(elegir.result.content[0].text).pregunta_por_texto;
   const descElegir = tl.result.tools.find((t) => t.name === 'boe_elegir_ambito').description;
-  const esquemaAmbito = tl.result.tools.find((t) => t.name === 'boe_ambito_seleccionado').inputSchema.properties;
   const resElegir = JSON.parse(elegir.result.content[0].text);
   ok(/puede que tu cliente no lo muestre/.test(resElegir.formulario_ofrecido) && !('formulario_mostrado' in resElegir), '5a: boe_elegir_ambito dice que el formulario se ofrece, no que se haya mostrado');
   ok(!/Se ha mostrado/.test(textoAlt) && /puede que su cliente no lo muestre/.test(textoAlt) && /Pregunta SIEMPRE también por texto/.test(textoAlt) && /¿Dónde quieres que busque\?/.test(textoAlt) && /espera la respuesta/.test(textoAlt), '5a: el texto del ámbito manda preguntar SIEMPRE también por texto y esperar');
   ok(/puede que el cliente no lo muestre/.test(descElegir) && /SIEMPRE también la pregunta en texto/.test(descElegir) && !/se muestra un formulario real/.test(descElegir), '5a: la descripción de boe_elegir_ambito no promete que el formulario se vea');
   ok(/Unión Europea/.test(textoAlt) && /Unión Europea/.test(descElegir), '1.7.0: el texto alternativo y la descripción mencionan la UE');
+  ok(/Tribunal de Justicia de la UE/.test(textoAlt) && /TJUE/.test(textoAlt) && /TJUE/.test(descElegir), 'TJUE: la pregunta del ámbito, el texto alternativo y la descripción lo mencionan');
   ok([textoAlt, descElegir, init.result.instructions].every((t) => /punto de partida probable/.test(t)), '1.7.0: mientras espera el ámbito, no nombra normas (texto alternativo, descripción e instrucciones)');
 
   console.log('\n3c) Ventana de permiso del CENDOJ (MCP Apps)');
@@ -338,27 +351,6 @@ const htmlAmbitoTedh = (h) => h.includes('name="tedh"') && /tedh: tedh/.test(h);
   ok(/^YA AUTORIZADO/.test(tedhOtra.permiso_tedh) && tedhOtra.ventana_ofrecida === null && /NO le vuelvas a pedir permiso/.test(tedhOtra.instruccion), 'TEDH: ya autorizado, no vuelve a preguntar');
   const tedhRetirado = await llamarSrv('tedh_permiso_respuesta', { autorizado: false });
   ok(/^RETIRADO/.test(tedhRetirado.permiso_tedh) && !/^YA AUTORIZADO/.test(String((await llamarSrv('tedh_pedir_permiso', {})).permiso_tedh)), 'TEDH: «No autorizar» retira el permiso');
-  await llamarSrv('tedh_permiso_respuesta', { autorizado: false });
-
-  console.log('\n3e) Ventana de permiso del TJUE');
-  const htmlTjue = (await pedir('resources/read', { uri: 'ui://boe-consolidada/tjue-permiso.html' })).result.contents[0].text;
-  ok(htmlTjue.includes('tjue_permiso_respuesta') && htmlTjue.includes('permiso_tjue') && !/CENDOJ|HUDOC/.test(htmlTjue), 'TJUE: ventana propia, sin restos de las otras');
-  ok(html.includes('name="tjue"') && esquemaAmbito.tjue && esquemaAmbito.tjue.type === 'boolean', 'TJUE: casilla en el formulario de ámbito');
-  ok(/tjue_pedir_permiso/.test(init.result.instructions), 'TJUE: las instrucciones remiten a su permiso');
-  await llamarSrv('cendoj_pedir_permiso', {});
-  await llamarSrv('cendoj_permiso_respuesta', { autorizado: true });
-  await llamarSrv('tedh_pedir_permiso', {});
-  await llamarSrv('tedh_permiso_respuesta', { autorizado: true });
-  const tjuePide = await llamarSrv('tjue_pedir_permiso', { motivo: 'asunto C-000/00' });
-  ok(!/^YA AUTORIZADO/.test(String(tjuePide.permiso_tjue)) && /ESPERA/.test(tjuePide.instruccion), 'TJUE: ni el CENDOJ ni HUDOC lo autorizan');
-  ok(/^DENEGADO/.test((await llamarSrv('tjue_permiso_respuesta', { autorizado: 'true' })).permiso_tjue), 'TJUE: solo vale autorizado === true');
-  ok(/^RECHAZADO/.test((await llamarSrv('tjue_permiso_respuesta', { autorizado: true })).permiso_tjue), 'TJUE (B9): sin petición pendiente no autoriza');
-  await llamarSrv('tjue_pedir_permiso', {});
-  const tjueSi = await llamarSrv('tjue_permiso_respuesta', { autorizado: true });
-  ok(/^AUTORIZADO/.test(tjueSi.permiso_tjue) && /NO auténtico/.test(tjueSi.instruccion) && /nombre de una persona física/.test(tjueSi.instruccion), 'TJUE: autorizado, con sus límites');
-  ok(/^YA AUTORIZADO/.test((await llamarSrv('tjue_pedir_permiso', {})).permiso_tjue), 'TJUE: ya autorizado, no vuelve a preguntar');
-  ok(/^RETIRADO/.test((await llamarSrv('tjue_permiso_respuesta', { autorizado: false })).permiso_tjue), 'TJUE: se puede retirar');
-  await llamarSrv('cendoj_permiso_respuesta', { autorizado: false });
   await llamarSrv('tedh_permiso_respuesta', { autorizado: false });
 
   console.log('\n4) Llamada real a la API del BOE');

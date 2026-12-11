@@ -307,7 +307,6 @@ let transporteHttp = transporteHttps;
  *   transporte: async ({host, path, accept, ca, timeoutMs}) => {status, headers, body}
  */
 function configurar(opciones = {}) {
-  if (opciones.vaciarCacheMemoria) cache.clear(); // solo para las pruebas
   if (opciones.cacheDir !== undefined) {
     CACHE_DIR = opciones.cacheDir || CACHE_DIR_POR_DEFECTO;
     discoDisponible = true;
@@ -315,6 +314,9 @@ function configurar(opciones = {}) {
   if (opciones.transporte !== undefined) {
     transporteHttp = opciones.transporte || transporteHttps;
   }
+  // Solo para pruebas y para la decisión 7 (caché del TJUE solo en memoria si lo aconseja op-copyright).
+  if (opciones.tjueCacheDisco !== undefined) tjueCacheDisco = Boolean(opciones.tjueCacheDisco);
+  if (opciones.vaciarCacheMemoria) cache.clear();
 }
 
 async function httpGet(path, accept, redirects = 0, host = BASE_HOST, timeoutMs = 30000) {
@@ -2292,14 +2294,14 @@ function noResueltaUE(norma) {
 }
 
 /**
- * Texto de un artículo en la versión consolidada vigente hoy (o en el texto
- * original si no hay consolidada), en castellano o en inglés. Si el documento
- * no existe en ese idioma se dice, nunca se sirve otro idioma en su lugar.
+ * Articulado que rige hoy en un idioma: la última versión consolidada con texto o,
+ * si no hay ninguna, el original. Si el documento no existe en ese idioma se dice,
+ * nunca se sirve otro idioma en su lugar. Devuelve { ficha, base, doc, version,
+ * consolidada } o { ficha, fallo } con el estado que hay que devolver.
  */
-async function textoArticuloUE(norma, articulo, idiomaPedido) {
-  const idioma = idiomaUE(idiomaPedido);
+async function articuladoVigenteUE(norma, idioma) {
   const ficha = await resolverNormaUE(norma);
-  if (!ficha) return { estado: 'NO_RESUELTA', idioma, detalle: noResueltaUE(norma) };
+  if (!ficha) return { ficha, fallo: { estado: 'NO_RESUELTA', idioma, detalle: noResueltaUE(norma) } };
   const base = { idioma, resuelta_por: ficha.resuelta_por, ...cabeceraUE(ficha, idioma) };
   // Un acto derogado tiene como última versión consolidada una hoja sin articulado
   // (comprobado con la Directiva 95/46/CE, 01995L0046-20180525): se retrocede a la
@@ -2314,9 +2316,12 @@ async function textoArticuloUE(norma, articulo, idiomaPedido) {
     if (!d) {
       if (v === pasadas[0] || (!pasadas.length && v === null)) {
         return {
-          ...base,
-          estado: 'IDIOMA_NO_DISPONIBLE',
-          detalle: `CELLAR no tiene el texto ${v ? 'consolidado ' : ''}de ${v ? v.celex : ficha.celex} en ${IDIOMAS_UE[idioma].nombre}. Puedes pedirlo en ${idioma === 'es' ? 'inglés ("en")' : 'castellano ("es")'}.`,
+          ficha,
+          fallo: {
+            ...base,
+            estado: 'IDIOMA_NO_DISPONIBLE',
+            detalle: `CELLAR no tiene el texto ${v ? 'consolidado ' : ''}de ${v ? v.celex : ficha.celex} en ${IDIOMAS_UE[idioma].nombre}. Puedes pedirlo en ${idioma === 'es' ? 'inglés ("en")' : 'castellano ("es")'}.`,
+          },
         };
       }
       continue;
@@ -2325,34 +2330,63 @@ async function textoArticuloUE(norma, articulo, idiomaPedido) {
     if (!sinArticulado) sinArticulado = v ? v.celex : ficha.celex;
   }
   if (!doc) {
-    return { ...base, estado: 'SIN_TEXTO', detalle: `CELLAR no devuelve articulado para ${ficha.celex} en ${IDIOMAS_UE[idioma].nombre}. Consulta el DOUE ("url_doue").` };
+    return { ficha, fallo: { ...base, estado: 'SIN_TEXTO', detalle: `CELLAR no devuelve articulado para ${ficha.celex} en ${IDIOMAS_UE[idioma].nombre}. Consulta el DOUE ("url_doue").` } };
   }
   const version = vigente
     ? { version: 'texto consolidado', version_celex: vigente.celex, version_desde: vigente.desde, url_version: enlacesUE(vigente.celex, idioma).url }
     : { version: 'texto original publicado en el DOUE (sin versión consolidada)', version_celex: ficha.celex, version_desde: null };
   if (sinArticulado) version.aviso_version = `La versión ${sinArticulado} no tiene articulado (lo habitual cuando el acto ya está derogado): se muestra la última versión con texto.`;
-  const clave = claveArticuloUE(articulo);
-  const art = doc.articulos.find((a) => claveArticuloUE(a.numero) === clave);
-  if (!art) {
-    return {
-      ...base,
-      ...version,
-      estado: 'ARTICULO_NO_ENCONTRADO',
-      detalle: `El acto existe, pero su texto ${vigente ? 'consolidado' : 'original'} no tiene ningún artículo "${articulo}" (tiene ${doc.articulos.length} artículos).`,
-    };
-  }
+  return { ficha, base, doc, version, consolidada: Boolean(vigente) };
+}
+
+/** Estado, versión y notas comunes a la respuesta de un artículo y a la del índice. */
+function respuestaArticuladoUE({ ficha, base, version, consolidada }) {
   const futuras = ficha.versiones_consolidadas.filter((v) => v.futura);
   return {
     ...base,
     estado: ficha.en_vigor === false ? 'NORMA_NO_VIGENTE' : 'OK',
     ...version,
-    nota_version: vigente
+    nota_version: consolidada
       ? 'version_desde es la fecha de la versión consolidada que rige hoy, no necesariamente la fecha en que cambió este artículo.'
       : 'No hay versión consolidada: es el texto tal como se publicó, sin las modificaciones posteriores que pueda haber (ver "modificada_por" en ue_ficha_norma).',
     ...(futuras.length ? { versiones_futuras: futuras.map((v) => v.desde) } : {}),
+  };
+}
+
+/** Texto de un artículo de la versión que rige hoy, en castellano o en inglés (ver articuladoVigenteUE). */
+async function textoArticuloUE(norma, articulo, idiomaPedido) {
+  const idioma = idiomaUE(idiomaPedido);
+  const a = await articuladoVigenteUE(norma, idioma);
+  if (a.fallo) return a.fallo;
+  const clave = claveArticuloUE(articulo);
+  const art = a.doc.articulos.find((x) => claveArticuloUE(x.numero) === clave);
+  if (!art) {
+    return {
+      ...a.base,
+      ...a.version,
+      estado: 'ARTICULO_NO_ENCONTRADO',
+      detalle: `El acto existe, pero su texto ${a.consolidada ? 'consolidado' : 'original'} no tiene ningún artículo "${articulo}" (tiene ${a.doc.articulos.length} artículos).`,
+    };
+  }
+  return {
+    ...respuestaArticuladoUE(a),
     articulo: `${IDIOMAS_UE[idioma].articulo} ${art.numero}`,
     articulo_titulo: art.titulo,
     texto: art.texto,
+  };
+}
+
+/**
+ * Índice de artículos (número y rótulo, sin texto) de la misma versión que daría
+ * textoArticuloUE. Lo usa la app de escritorio; la extensión no tiene herramienta de índice.
+ */
+async function indiceNormaUE(norma, idiomaPedido) {
+  const idioma = idiomaUE(idiomaPedido);
+  const a = await articuladoVigenteUE(norma, idioma);
+  if (a.fallo) return a.fallo;
+  return {
+    ...respuestaArticuladoUE(a),
+    articulos: a.doc.articulos.map((x) => ({ numero: x.numero, rotulo: `${IDIOMAS_UE[idioma].articulo} ${x.numero}`, titulo: x.titulo })),
   };
 }
 
@@ -2473,6 +2507,1108 @@ async function buscarNormasUE(p = {}) {
     resultados: normas.length,
     hay_mas: todas.length > limite || filas.length >= (limite + 1) * ramas.length,
     normas,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Unión Europea — jurisprudencia del TJUE (CELLAR, sector 6)          */
+/*                                                                      */
+/* Diseño: docs/diseno-herramientas-tjue.md (21/11/2026). Mismo host    */
+/* fijo (`UE_HOST`) y mismo `sparqlUE` que la normativa, pero fuente,   */
+/* tipo y aviso propios: una sentencia no es una norma (reglas 7 y 8).  */
+/* Fase A: referencias (CELEX, ECLI, asunto), ficha y búsqueda. El      */
+/* texto de las resoluciones (fases B-C) no está aquí todavía.          */
+/* Solo Tribunal de Justicia (C) y Tribunal General (T); solo           */
+/* sentencias (CJ/TJ), autos (CO/TO) y conclusiones (CC/TC), con CELEX */
+/* de 11 caracteres exactos: fuera _SUM, _INF y los avisos del DOUE.    */
+/* Ningún valor del usuario entra en SPARQL sin pasar antes una regex   */
+/* (RE_CELEX_TJUE, RE_ECLI_TJUE, RE_ASUNTO_TJUE) o palabrasBusquedaUE. */
+/* ------------------------------------------------------------------ */
+
+const FUENTE_TJUE = 'Oficina de Publicaciones de la UE · CELLAR (jurisprudencia del TJUE)';
+const TIPO_TJUE = 'jurisprudencia del TJUE (sentencias, autos o conclusiones), no legislación';
+// Atribución recomendada por la Oficina de Publicaciones (ref. 2026-COP-330, 11/12/2026): EUR-Lex como fuente, número CELEX y
+// enlace a EUR-Lex. ATRIBUCION_TJUE es la fórmula general (aviso, estados sin resolución); `atribucionTJUE(celex)` la da con el
+// CELEX de la resolución, solo si es uno de los que devuelve CELLAR (RE_CELEX_TJUE): nunca se compone un CELEX a mano.
+const ATRIBUCION_TJUE = 'Fuente: EUR-Lex, © Unión Europea, https://eur-lex.europa.eu';
+function atribucionTJUE(celex) {
+  return RE_CELEX_TJUE.test(celex || '') ? `Fuente: EUR-Lex, CELEX ${celex}, © Unión Europea, https://eur-lex.europa.eu` : ATRIBUCION_TJUE;
+}
+const AVISO_TJUE =
+  `${ATRIBUCION_TJUE} Fuente distinta del BOE. Jurisprudencia, no legislación: una resolución del TJUE no es una norma ` +
+  'ni, por sí sola, «jurisprudencia reiterada». Texto documental extraído de CELLAR/CURIA y limpiado (sin notas al pie ni ' +
+  'formato): solo son auténticas las versiones publicadas en la Recopilación de la Jurisprudencia. Si "provisional" es true, ' +
+  'el documento dice «Edición provisional» y puede cambiar. Para citar en un escrito, contrasta con el enlace "url". ' +
+  'AL PRESENTAR O LISTAR RESOLUCIONES: incluye siempre su atribución (campo "atribucion": «Fuente: EUR-Lex, CELEX …, © Unión Europea, ' +
+  'https://eur-lex.europa.eu»); en un listado largo vale una sola línea final con todos los CELEX de lo listado, nunca uno inventado.';
+const RE_CELEX_TJUE = /^6(\d{4})(CJ|CO|CC|TJ|TO|TC)(\d{4})$/;
+const RE_ECLI_TJUE = /^ECLI:EU:([CT]):(\d{4}):(\d{1,5})$/;
+const RE_ASUNTO_TJUE = /^(?:asuntos?\s+)?([CT])\s*[-‑–—]\s*(\d{1,4})\s*\/\s*(\d{2})(?:\s+(P|RENV|REV|INT|DEP|OP|AJ|R|PPU))?$/i;
+const TIPOS_DOC_TJUE = { CJ: 'Sentencia', TJ: 'Sentencia', CO: 'Auto', TO: 'Auto', CC: 'Conclusiones del Abogado General', TC: 'Conclusiones del Abogado General' };
+const TRIBUNALES_TJUE = { C: 'Tribunal de Justicia', T: 'Tribunal General' };
+const TJUE_MAX_CARACTERES = 12000;
+const TJUE_MAX_APARTADOS = 10;
+const TJUE_MAX_CARACTERES_APARTADO = 6000;
+const TJUE_TTL_PROVISIONAL_MS = 24 * 60 * 60 * 1000;
+const TJUE_TTL_DEFINITIVO_MS = TEXTO_TTL_MS;
+const TJUE_CACHE_DISCO = true;
+const TJUE_TEXTO_ACTIVO = true;
+const TJUE_LIMITE_BUSQUEDA = 10;
+const TJUE_LIMITE_BUSQUEDA_MAX = 25;
+
+const LETRA_TIPO_TJUE = { sentencia: 'J', auto: 'O', conclusiones: 'C' };
+const AUTORIDAD_UE = 'http://publications.europa.eu/resource/authority/';
+const RE_AUTORIDAD_TJUE = /^http:\/\/publications\.europa\.eu\/resource\/authority\/[a-z0-9_-]+\/[A-Za-z0-9_]+$/;
+const MSG_REFERENCIA_TJUE =
+  'Referencia no válida. Usa un asunto ("C-29/25", "asunto T-145/24", "C-572/24 P"), un ECLI ("ECLI:EU:C:2026:994", solo Tribunal de Justicia "C" o Tribunal General "T") o un CELEX de sentencia, auto o conclusiones ("62025CJ0029").';
+
+/** Guiones y espacios raros (U+2010-2015, U+2212, no separables) → normales: el texto usa guion no separable en "C‑29/25". */
+function normalizarGuionesTJUE(s) {
+  return String(s ?? '').replace(/[‐-―−]/g, '-').replace(/[  ]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function ultimoSegmentoUE(uri) {
+  const s = String(uri || '');
+  return s.slice(s.lastIndexOf('/') + 1) || null;
+}
+
+/** CELEX → { celex, tribunal: 'C'|'T', anio, numero, codigo: 'CJ', tipo: 'sentencia'|'auto'|'conclusiones', tipo_documento } o null. */
+function partesCelexTJUE(celex) {
+  const m = RE_CELEX_TJUE.exec(String(celex || '').trim().toUpperCase());
+  if (!m) return null;
+  const tipo = Object.keys(LETRA_TIPO_TJUE).find((k) => LETRA_TIPO_TJUE[k] === m[2][1]);
+  return { celex: m[0], tribunal: m[2][0], anio: m[1], numero: m[3], codigo: m[2], tipo, tipo_documento: TIPOS_DOC_TJUE[m[2]] };
+}
+
+/** Los tres CELEX posibles (sentencia, auto, conclusiones) de un asunto, solo como hipótesis: se confirman en CELLAR. */
+function celexAsuntoTJUE(tribunal, anio4, numero) {
+  const n = String(numero).padStart(4, '0');
+  return Object.fromEntries(Object.entries(LETRA_TIPO_TJUE).map(([tipo, letra]) => [tipo, `6${anio4}${tribunal}${letra}${n}`]));
+}
+
+/** Asunto escrito por una persona → { asunto, base, sufijo, tribunal, anio, numero, celex: {sentencia, auto, conclusiones} } o null. */
+function parsearAsuntoTJUE(texto) {
+  const m = RE_ASUNTO_TJUE.exec(normalizarGuionesTJUE(texto));
+  if (!m) return null;
+  const tribunal = m[1].toUpperCase();
+  const yy = Number(m[3]);
+  const anio = String(yy >= 54 ? 1900 + yy : 2000 + yy);
+  const numero = String(Number(m[2]));
+  const sufijo = m[4] ? m[4].toUpperCase() : null;
+  const base = `${tribunal}-${numero}/${m[3]}`;
+  return { asunto: sufijo ? `${base} ${sufijo}` : base, base, sufijo, tribunal, anio, numero, celex: celexAsuntoTJUE(tribunal, anio, numero) };
+}
+
+function asuntoDeCelexTJUE(celex) {
+  const p = partesCelexTJUE(celex);
+  return p ? `${p.tribunal}-${Number(p.numero)}/${p.anio.slice(2)}` : null;
+}
+
+/** El asunto va al final del título de CELLAR («#Asunto C-29/25.», «#Asuntos acumulados C-810/21 a C-813/21.»). */
+function asuntoDeTituloTJUE(titulo) {
+  const t = normalizarGuionesTJUE(titulo);
+  const m = /Asuntos?\s+(?:acumulados\s+)?([CT]-\d+\/\d{2}[^#]*?)\.?$/i.exec(t) || /Cases?\s+([CT]-\d+\/\d{2}[^#]*?)\.?$/i.exec(t);
+  return m ? m[1].trim() : null;
+}
+
+function tituloLegibleTJUE(titulo) {
+  if (!titulo) return null;
+  return String(titulo).split('#').map((s) => s.trim()).filter(Boolean).join(' · ');
+}
+
+function enlaceTJUE(celex, idioma) {
+  return `https://eur-lex.europa.eu/legal-content/${IDIOMAS_UE[idioma].eurlex}/TXT/?uri=CELEX:${celex}`;
+}
+
+/**
+ * Enlace a la ficha del asunto en CURIA (InfoCuria). Solo se da, nunca se consulta (regla 2). Comprobado a mano
+ * el 21/11/2026 (fase C): curia.europa.eu/juris/liste.jsf?num=… responde 301 a infocuria.curia.europa.eu y muestra
+ * el asunto (C-29/25, C-144/04, T-145/24), pero no el acumulado antiguo C-6/90: de ahí NOTA_URL_CURIA.
+ * El número sale del asunto ya validado (primer «C-n/aa» o «T-n/aa»), nunca del texto del usuario sin pasar la regex.
+ */
+const NOTA_URL_CURIA = 'url_curia abre la ficha del asunto en CURIA (InfoCuria). En asuntos antiguos o acumulados puede no dar resultados; entonces usa "url" (EUR-Lex).';
+function urlCuriaTJUE(asunto, idioma) {
+  const m = /^([CT])-(\d{1,4})\/(\d{2})\b/.exec(normalizarGuionesTJUE(asunto));
+  if (!m) return null;
+  return `https://curia.europa.eu/juris/liste.jsf?num=${m[1]}-${m[2]}/${m[3]}&language=${idioma === 'en' ? 'en' : 'es'}`;
+}
+
+/** 'sentencia' | 'auto' | 'conclusiones' | null (sin filtro); error si no se reconoce. */
+function tipoPedidoTJUE(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const n = norm(v);
+  const tabla = { sentencia: 'sentencia', sentencias: 'sentencia', judgment: 'sentencia', judgement: 'sentencia', auto: 'auto', autos: 'auto', order: 'auto', conclusiones: 'conclusiones', conclusion: 'conclusiones', opinion: 'conclusiones' };
+  if (!tabla[n]) throw new Error('tipo no válido: "sentencia", "auto" o "conclusiones" (o déjalo vacío para los tres).');
+  return tabla[n];
+}
+
+/** 'C' | 'T' | null a partir de «TJ»/«TG» y nombres. */
+function tribunalPedidoTJUE(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const n = norm(v);
+  if (['tj', 'tjue', 'tribunal de justicia', 'c', 'cj', 'court of justice'].includes(n)) return 'C';
+  if (['tg', 'tribunal general', 't', 'general court'].includes(n)) return 'T';
+  throw new Error('tribunal no válido: "TJ" (Tribunal de Justicia) o "TG" (Tribunal General), o déjalo vacío para los dos.');
+}
+
+/**
+ * Obras (una por CELEX) con ECLI, fecha y títulos en castellano e inglés. Sin las obras duplicadas
+ * `do_not_index` que CELLAR tiene detrás de muchas resoluciones (comprobado el 21/11/2026).
+ */
+async function obrasTJUE(celexes) {
+  const validos = [...new Set(celexes)].filter((c) => RE_CELEX_TJUE.test(c));
+  if (!validos.length) return [];
+  const filas = await sparqlUE(
+    PREFIJO_CDM +
+      `SELECT DISTINCT ?celex ?w ?ecli ?fecha ?dni ?lang ?titulo WHERE {
+  VALUES ?celex { ${validos.map((c) => `"${c}"${XSD_STRING}`).join(' ')} }
+  ?w cdm:resource_legal_id_celex ?celex .
+  OPTIONAL { ?w cdm:case-law_ecli ?ecli } OPTIONAL { ?w cdm:work_date_document ?fecha }
+  OPTIONAL { ?w cdm:do_not_index ?dni }
+  OPTIONAL { ?e cdm:expression_belongs_to_work ?w ; cdm:expression_uses_language ?lang ; cdm:expression_title ?titulo .
+             FILTER(?lang IN (<${LENGUA_UE}SPA>, <${LENGUA_UE}ENG>)) }
+}`,
+    FICHA_TTL_MS
+  );
+  return agruparObrasTJUE(filas);
+}
+
+function agruparObrasTJUE(filas) {
+  const porCelex = new Map();
+  for (const f of filas) {
+    if (f.dni !== undefined && f.dni !== null) continue; // obra duplicada fuera del índice
+    if (!RE_CELEX_TJUE.test(f.celex || '')) continue;
+    const o = porCelex.get(f.celex) || { celex: f.celex, ecli: null, fecha: null, titulos: { es: null, en: null } };
+    if (f.ecli && !o.ecli) o.ecli = f.ecli;
+    if (f.fecha && !o.fecha) o.fecha = f.fecha;
+    const lengua = f.lang && ultimoSegmentoUE(f.lang);
+    if (f.titulo && lengua === 'SPA') o.titulos.es = o.titulos.es || f.titulo;
+    if (f.titulo && lengua === 'ENG') o.titulos.en = o.titulos.en || f.titulo;
+    porCelex.set(f.celex, o);
+  }
+  return [...porCelex.values()];
+}
+
+/** ¿Aparece el asunto citado en el título (en alguna lengua)? Con sufijo (P, RENV…) lo exige; sin él basta la base. */
+function tituloContieneAsuntoTJUE(obra, p) {
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+  const re = new RegExp(`(?<![\\dA-Za-z])${esc(p.base)}${p.sufijo ? '\\s+' + esc(p.sufijo) : ''}(?![\\d/])`, 'i');
+  return [obra.titulos.es, obra.titulos.en].some((t) => t && re.test(normalizarGuionesTJUE(t)));
+}
+
+/** Reserva: el asunto no es el CELEX propio (acumulados) → índice de texto sobre el título (diseño 2.2.4). */
+async function obrasPorTituloAsuntoTJUE(p) {
+  const filas = await sparqlUE(
+    PREFIJO_CDM +
+      `SELECT DISTINCT ?celex ?w ?ecli ?fecha ?lang ?titulo WHERE {
+  ?eb cdm:expression_title ?titulo . ?titulo bif:contains '"${p.base}"' .
+  ?eb cdm:expression_uses_language ?lang ; cdm:expression_belongs_to_work ?w .
+  FILTER(?lang IN (<${LENGUA_UE}SPA>, <${LENGUA_UE}ENG>))
+  ?w cdm:resource_legal_id_celex ?celex ; cdm:work_date_document ?fecha .
+  FILTER(STRLEN(STR(?celex)) = 11 && STRSTARTS(STR(?celex), "6") && SUBSTR(STR(?celex), 6, 2) IN ("CJ", "CO", "CC", "TJ", "TO", "TC"))
+  FILTER NOT EXISTS { ?w cdm:do_not_index ?x }
+  OPTIONAL { ?w cdm:case-law_ecli ?ecli }
+} ORDER BY DESC(?fecha) LIMIT 30`,
+    BUSQUEDA_TTL_MS,
+    { timeoutMs: UE_BUSQUEDA_TIMEOUT_MS, reintentarTimeout: true }
+  );
+  return agruparObrasTJUE(filas);
+}
+
+function documentosDelAsuntoTJUE(obras) {
+  const orden = { sentencia: 0, auto: 1, conclusiones: 2 };
+  return [...obras]
+    .sort((a, b) => orden[partesCelexTJUE(a.celex).tipo] - orden[partesCelexTJUE(b.celex).tipo] || String(a.fecha).localeCompare(String(b.fecha)))
+    .map((o) => ({ celex: o.celex, tipo_documento: partesCelexTJUE(o.celex).tipo_documento, ecli: o.ecli, fecha: o.fecha ? fmtFecha(o.fecha.replace(/-/g, '')) : null }));
+}
+
+/** Entre los documentos de un asunto: el tipo pedido; sin él, la sentencia, si no el auto; las conclusiones solo si se piden. */
+function elegirDocumentoTJUE(obras, tipoPedido) {
+  const deTipo = (t) => obras.filter((o) => partesCelexTJUE(o.celex).tipo === t);
+  const orden = tipoPedido ? [tipoPedido] : ['sentencia', 'auto'];
+  for (const t of orden) {
+    const c = deTipo(t);
+    if (c.length === 1) return { estado: 'OK', obra: c[0] };
+    if (c.length > 1) return { estado: 'AMBIGUA', alternativas: documentosDelAsuntoTJUE(c), detalle: `Varias resoluciones del mismo tipo (${t}) para esa referencia: no elijo ninguna. Pide una por CELEX o ECLI.` };
+  }
+  if (tipoPedido) return { estado: 'NO_RESUELTA', detalle: `El asunto existe, pero CELLAR no tiene ninguna resolución de tipo "${tipoPedido}" para él (mira documentos_del_asunto). Que no aparezca no significa que no exista.` };
+  return { estado: 'NO_RESUELTA', detalle: 'Para ese asunto CELLAR solo tiene conclusiones del Abogado General (mira documentos_del_asunto); pídelas expresamente con tipo "conclusiones". No hay sentencia ni auto en CELLAR (puede no haberse dictado aún o no estar publicado).' };
+}
+
+/**
+ * Referencia (CELEX, ECLI o asunto) → resolución concreta, o NO_RESUELTA / AMBIGUA. Nunca adivina:
+ * el asunto se deduce del CELEX solo como hipótesis y se contrasta con el título; si hay más de una
+ * candidata, se devuelven todas (diseño 2.2).
+ * @returns {{estado, resuelta_por?, obra?, documentos?, asunto?, alternativas?, detalle?}}
+ */
+async function resolverReferenciaTJUE(referencia, { tipo } = {}) {
+  const tipoPedido = tipoPedidoTJUE(tipo);
+  const ref = normalizarGuionesTJUE(referencia);
+  if (!ref) throw new Error(MSG_REFERENCIA_TJUE);
+  const noResuelta = (detalle, extra = {}) => ({ estado: 'NO_RESUELTA', detalle, ...extra });
+  const NO_ENCONTRADA = 'No he localizado esa resolución en CELLAR (solo sentencias, autos y conclusiones del Tribunal de Justicia y del Tribunal General). No encontrarla no significa que no exista: CELLAR puede no tenerla todavía.';
+
+  // 1) CELEX
+  const celexRef = ref.toUpperCase();
+  if (RE_CELEX_TJUE.test(celexRef)) {
+    const p = partesCelexTJUE(celexRef);
+    const obras = await obrasTJUE(Object.values(celexAsuntoTJUE(p.tribunal, p.anio, p.numero)).concat(celexRef));
+    const obra = obras.find((o) => o.celex === celexRef);
+    if (!obra) return noResuelta(NO_ENCONTRADA);
+    return { estado: 'OK', resuelta_por: 'celex', obra, documentos: documentosDelAsuntoTJUE(obras) };
+  }
+
+  // 2) ECLI (con o sin "ECLI:")
+  const ecliRef = celexRef.replace(/\s+/g, '');
+  const ecli = /^EU:/.test(ecliRef) ? 'ECLI:' + ecliRef : ecliRef;
+  if (RE_ECLI_TJUE.test(ecli)) {
+    const filas = await sparqlUE(
+      PREFIJO_CDM +
+        `SELECT DISTINCT ?celex ?fecha WHERE {
+  ?w cdm:case-law_ecli "${ecli}"${XSD_STRING} ; cdm:resource_legal_id_celex ?celex ; cdm:work_date_document ?fecha .
+  FILTER NOT EXISTS { ?w cdm:do_not_index ?x } }`,
+      FICHA_TTL_MS
+    );
+    const celexes = [...new Set(filas.map((f) => f.celex).filter((c) => RE_CELEX_TJUE.test(c || '')))];
+    if (!celexes.length) return noResuelta(NO_ENCONTRADA);
+    if (celexes.length > 1) {
+      return { estado: 'AMBIGUA', alternativas: celexes.map((c) => ({ celex: c })), detalle: 'Ese ECLI corresponde a más de un documento en CELLAR: no elijo ninguno. Pide uno por su CELEX.' };
+    }
+    const p = partesCelexTJUE(celexes[0]);
+    const obras = await obrasTJUE(Object.values(celexAsuntoTJUE(p.tribunal, p.anio, p.numero)).concat(celexes[0]));
+    const obra = obras.find((o) => o.celex === celexes[0]);
+    if (!obra) return noResuelta(NO_ENCONTRADA);
+    return { estado: 'OK', resuelta_por: 'ecli', obra, documentos: documentosDelAsuntoTJUE(obras) };
+  }
+
+  // 3) Asunto
+  const a = parsearAsuntoTJUE(ref);
+  if (!a) throw new Error(MSG_REFERENCIA_TJUE);
+  const candidatas = (await obrasTJUE(Object.values(a.celex))).filter((o) => tituloContieneAsuntoTJUE(o, a));
+  let resueltaPor = 'asunto';
+  let obras = candidatas;
+  if (!obras.length) {
+    // 4) Reserva: asunto acumulado (el CELEX lleva el número del primero) o año deducido mal.
+    obras = (await obrasPorTituloAsuntoTJUE(a)).filter((o) => tituloContieneAsuntoTJUE(o, a));
+    resueltaPor = 'asunto (título)';
+  }
+  if (!obras.length) {
+    return noResuelta(
+      `${NO_ENCONTRADA} Asunto buscado: ${a.asunto}. En asuntos acumulados "C-810/21 a C-813/21" CELLAR solo nombra en el título el primero y el último (los intermedios no se encuentran por número): prueba con el ECLI o con el CELEX.`
+    );
+  }
+  const sel = elegirDocumentoTJUE(obras, tipoPedido);
+  if (sel.estado !== 'OK') return { ...sel, asunto: a.asunto, documentos: documentosDelAsuntoTJUE(obras) };
+  return { estado: 'OK', resuelta_por: resueltaPor, asunto: a.asunto, obra: sel.obra, documentos: documentosDelAsuntoTJUE(obras) };
+}
+
+/** Etiquetas (skos:prefLabel) de las URI de autoridad, en el idioma pedido. Si no se pueden obtener: {} (se quedan los códigos). */
+async function etiquetasAutoridadTJUE(uris, idioma) {
+  const validas = [...new Set(uris)].filter((u) => RE_AUTORIDAD_TJUE.test(u || ''));
+  if (!validas.length) return {};
+  try {
+    const filas = await sparqlUE(
+      `PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+SELECT ?c ?lab WHERE { VALUES ?c { ${validas.map((u) => `<${u}>`).join(' ')} } ?c skos:prefLabel ?lab . FILTER(LANG(?lab) = "${idioma}") }`,
+      FICHA_TTL_MS
+    );
+    return Object.fromEntries(filas.filter((f) => f.c && f.lab).map((f) => [f.c, f.lab]));
+  } catch (e) {
+    return {};
+  }
+}
+
+/**
+ * Ficha de una resolución del TJUE por asunto, ECLI o CELEX: metadatos de CELLAR con los códigos de las
+ * tablas de autoridad tal cual y, aparte, sus etiquetas oficiales (`etiquetas_cellar`) si CELLAR las da.
+ * La provisionalidad NO se da aquí: los metadatos no la dicen (solo el texto; fase B).
+ */
+async function fichaJurisprudenciaTJUE(referencia, idioma, tipo) {
+  const lengua = idiomaUE(idioma);
+  const base = { fuente: FUENTE_TJUE, tipo: TIPO_TJUE, consultado: hoyISO(), idioma: lengua };
+  const r = await resolverReferenciaTJUE(referencia, { tipo });
+  if (r.estado !== 'OK') {
+    const { obra, ...resto } = r;
+    return { ...base, ...resto, aviso: AVISO_TJUE };
+  }
+  const { obra } = r;
+  const cx = partesCelexTJUE(obra.celex);
+  const filasMeta = await sparqlUE(
+    PREFIJO_CDM +
+      `SELECT ?ecli ?fecha ?formacion ?procjur ?tproc ?pais ?lenguaProc ?nacional ?erecueil (GROUP_CONCAT(DISTINCT ?materia; separator=" ") AS ?materias) WHERE {
+  ?w cdm:resource_legal_id_celex "${obra.celex}"${XSD_STRING} . FILTER NOT EXISTS { ?w cdm:do_not_index ?x }
+  OPTIONAL { ?w cdm:case-law_ecli ?ecli } OPTIONAL { ?w cdm:work_date_document ?fecha }
+  OPTIONAL { ?w cdm:case-law_delivered_by_court-formation ?formacion } OPTIONAL { ?w cdm:case-law_has_procjur ?procjur }
+  OPTIONAL { ?w cdm:case-law_has_type_procedure_concept_type_procedure ?tproc }
+  OPTIONAL { ?w cdm:case-law_originates_in_country ?pais } OPTIONAL { ?w cdm:case-law_uses_procedure_language ?lenguaProc }
+  OPTIONAL { ?w cdm:case-law_national-judgement ?nacional } OPTIONAL { ?w cdm:case-law_published_in_erecueil ?erecueil }
+  OPTIONAL { ?w cdm:case-law_is-about_case-law-subject-matter ?materia } }
+GROUP BY ?ecli ?fecha ?formacion ?procjur ?tproc ?pais ?lenguaProc ?nacional ?erecueil`,
+    FICHA_TTL_MS
+  );
+  const meta = filasMeta[0] || {};
+  const filasFormatos = await sparqlUE(
+    PREFIJO_CDM +
+      `SELECT DISTINCT ?lang ?tipo WHERE { ?w cdm:resource_legal_id_celex "${obra.celex}"${XSD_STRING} . FILTER NOT EXISTS { ?w cdm:do_not_index ?x }
+  ?e cdm:expression_belongs_to_work ?w ; cdm:expression_uses_language ?lang . FILTER(?lang IN (<${LENGUA_UE}SPA>, <${LENGUA_UE}ENG>))
+  ?m cdm:manifestation_manifests_expression ?e ; cdm:manifestation_type ?tipo . FILTER(STR(?tipo) IN ("xhtml", "html")) }`,
+    FICHA_TTL_MS
+  );
+  const disponible = { es: [], en: [] };
+  for (const f of filasFormatos) {
+    const l = ultimoSegmentoUE(f.lang) === 'SPA' ? 'es' : ultimoSegmentoUE(f.lang) === 'ENG' ? 'en' : null;
+    if (l && !disponible[l].includes(f.tipo)) disponible[l].push(f.tipo);
+  }
+  for (const l of Object.keys(disponible)) disponible[l].sort((x, y) => (x === 'html' ? -1 : y === 'html' ? 1 : 0)); // html antes que xhtml (diseño 2.4)
+
+  const materiasUri = (meta.materias || '').split(/\s+/).filter(Boolean);
+  const etiquetas = await etiquetasAutoridadTJUE(
+    [meta.formacion, meta.procjur, meta.tproc, meta.pais, meta.lenguaProc, ...materiasUri],
+    lengua
+  );
+  const eti = (uri) => (uri && etiquetas[uri]) || undefined;
+  const codigo = (uri) => (uri ? ultimoSegmentoUE(uri) : null);
+  const etiquetasCellar = {
+    ...(eti(meta.formacion) ? { formacion: eti(meta.formacion) } : {}),
+    ...(eti(meta.procjur) ? { procedimiento: eti(meta.procjur) } : {}),
+    ...(eti(meta.tproc) ? { tipo_procedimiento: eti(meta.tproc) } : {}),
+    ...(eti(meta.pais) ? { pais_origen: eti(meta.pais) } : {}),
+    ...(eti(meta.lenguaProc) ? { lengua_procedimiento: eti(meta.lenguaProc) } : {}),
+    ...(materiasUri.some(eti) ? { materias: Object.fromEntries(materiasUri.filter(eti).map((u) => [codigo(u), eti(u)])) } : {}),
+  };
+  const titulo = obra.titulos[lengua];
+  const asuntoTitulo = asuntoDeTituloTJUE(titulo || obra.titulos.es || obra.titulos.en);
+  const fecha = meta.fecha || obra.fecha;
+  const urlCuria = urlCuriaTJUE(asuntoTitulo || asuntoDeCelexTJUE(obra.celex), lengua);
+  return {
+    ...base,
+    estado: 'OK',
+    resuelta_por: r.resuelta_por,
+    celex: obra.celex,
+    ecli: meta.ecli || obra.ecli || null,
+    asunto: asuntoTitulo || asuntoDeCelexTJUE(obra.celex),
+    ...(asuntoTitulo ? {} : { asunto_deducido_del_celex: true }),
+    tipo_documento: cx.tipo_documento,
+    tribunal: TRIBUNALES_TJUE[cx.tribunal],
+    fecha: fecha ? fmtFecha(fecha.replace(/-/g, '')) : null,
+    titulo: tituloLegibleTJUE(titulo),
+    ...(titulo ? {} : { aviso_idioma: `CELLAR no tiene título en ${IDIOMAS_UE[lengua].nombre} para esta resolución.` }),
+    ...(lengua === 'en' && obra.titulos.es ? { titulo_es: tituloLegibleTJUE(obra.titulos.es) } : {}),
+    formacion: codigo(meta.formacion),
+    procedimiento: codigo(meta.procjur),
+    tipo_procedimiento: codigo(meta.tproc),
+    materias: materiasUri.map(codigo),
+    pais_origen: codigo(meta.pais),
+    lengua_procedimiento: codigo(meta.lenguaProc),
+    ...(Object.keys(etiquetasCellar).length ? { etiquetas_cellar: etiquetasCellar } : {}),
+    resolucion_nacional: meta.nacional ? xmlATexto(meta.nacional) : null,
+    publicada_en_recopilacion_electronica: meta.erecueil === '1' || meta.erecueil === 'true',
+    texto_disponible: disponible,
+    documentos_del_asunto: r.documentos,
+    url: enlaceTJUE(obra.celex, lengua),
+    atribucion: atribucionTJUE(obra.celex),
+    ...(urlCuria ? { url_curia: urlCuria, nota_url_curia: NOTA_URL_CURIA } : {}),
+    aviso: AVISO_TJUE,
+  };
+}
+
+/**
+ * Búsqueda por palabras del título (índice de texto de CELLAR, `bif:contains`) en castellano, inglés o
+ * ambos (UNION; comprobada con el filtro de sector 6 el 21/11/2026: 0,3 s). Sin búsqueda por nombre de
+ * personas físicas (lo ordena la descripción de la herramienta, decisión 8). Mismas barreras que
+ * buscarNormasUE: solo letras y números de cada palabra; tipo y tribunal solo reducen la lista fija del IN.
+ */
+async function buscarJurisprudenciaTJUE(p = {}) {
+  const idioma = idiomaUE(p.idioma);
+  const tipo = tipoPedidoTJUE(p.tipo);
+  const tribunal = tribunalPedidoTJUE(p.tribunal);
+  const vacio = (v) => v === undefined || v === null || v === '';
+  const anioMax = new Date().getFullYear() + 1;
+  const desde = vacio(p.anio_desde) ? null : Number(p.anio_desde);
+  const hasta = vacio(p.anio_hasta) ? desde : Number(p.anio_hasta);
+  if ((desde !== null && (!Number.isInteger(desde) || desde < 1952 || desde > anioMax)) ||
+      (hasta !== null && (!Number.isInteger(hasta) || hasta < 1952 || hasta > anioMax)) ||
+      (desde !== null && hasta !== null && hasta < desde)) {
+    throw new Error('anio_desde y anio_hasta, si se dan, deben ser años válidos, con anio_hasta >= anio_desde.');
+  }
+  const palabras = { es: palabrasBusquedaUE(vacio(p.texto_es) ? p.texto : p.texto_es), en: palabrasBusquedaUE(p.texto_en) };
+  const ramas = Object.entries(palabras).filter(([, ws]) => ws.length);
+  if (!ramas.length) throw new Error('Hacen falta palabras del título: "texto_es" (en castellano), "texto_en" (en inglés) o las dos, con al menos una palabra significativa de 3 letras o más.');
+  const limite = Math.min(Math.max(Number(p.limite) || TJUE_LIMITE_BUSQUEDA, 1), TJUE_LIMITE_BUSQUEDA_MAX);
+  const tipos = tipo ? [tipo] : Object.keys(LETRA_TIPO_TJUE);
+  const tribunales = tribunal ? [tribunal] : ['C', 'T'];
+  const codigos = tribunales.flatMap((t) => tipos.map((k) => `${t}${LETRA_TIPO_TJUE[k]}`)); // valores fijos del código
+  const filtroFechas = [
+    desde !== null ? `?fecha >= "${desde}-01-01"^^<http://www.w3.org/2001/XMLSchema#date>` : null,
+    hasta !== null ? `?fecha <= "${hasta}-12-31"^^<http://www.w3.org/2001/XMLSchema#date>` : null,
+  ].filter(Boolean);
+  const rama = ([lengua, ws]) =>
+    `{ ?eb cdm:expression_title ?tb . ?tb bif:contains '${ws.map((w) => `"${w}"`).join(' AND ')}' .
+    ?eb cdm:expression_uses_language <${LENGUA_UE}${IDIOMAS_UE[lengua].codigo}> ; cdm:expression_belongs_to_work ?w . BIND("${lengua}" AS ?por) }`;
+  const filas = await sparqlUE(
+    PREFIJO_CDM +
+      `SELECT DISTINCT ?celex ?ecli ?fecha ?por ?titulo WHERE {
+  ${ramas.map(rama).join('\n  UNION\n  ')}
+  ?w cdm:resource_legal_id_celex ?celex ; cdm:work_date_document ?fecha .
+  FILTER(STRLEN(STR(?celex)) = 11 && STRSTARTS(STR(?celex), "6") && SUBSTR(STR(?celex), 6, 2) IN (${codigos.map((c) => `"${c}"`).join(', ')}))
+  FILTER NOT EXISTS { ?w cdm:do_not_index ?x }
+  ${filtroFechas.length ? `FILTER(${filtroFechas.join(' && ')})` : ''}
+  OPTIONAL { ?w cdm:case-law_ecli ?ecli }
+  OPTIONAL { ?e cdm:expression_belongs_to_work ?w ; cdm:expression_uses_language <${LENGUA_UE}${IDIOMAS_UE[idioma].codigo}> ; cdm:expression_title ?titulo . }
+} ORDER BY DESC(?fecha) LIMIT ${(limite + 1) * ramas.length}`,
+    BUSQUEDA_TTL_MS,
+    { timeoutMs: UE_BUSQUEDA_TIMEOUT_MS, reintentarTimeout: true }
+  );
+  const porCelex = new Map();
+  for (const f of filas) {
+    if (!RE_CELEX_TJUE.test(f.celex || '')) continue; // segunda barrera
+    const previa = porCelex.get(f.celex);
+    if (previa) { if (!previa.por.includes(f.por)) previa.por.push(f.por); if (!previa.titulo && f.titulo) previa.titulo = f.titulo; continue; }
+    porCelex.set(f.celex, { ...f, por: [f.por] });
+  }
+  const todas = [...porCelex.values()];
+  const resoluciones = todas.slice(0, limite).map((f) => {
+    const cx = partesCelexTJUE(f.celex);
+    const asuntoTitulo = asuntoDeTituloTJUE(f.titulo);
+    return {
+      celex: f.celex,
+      ecli: f.ecli || null,
+      asunto: asuntoTitulo || asuntoDeCelexTJUE(f.celex),
+      ...(asuntoTitulo ? {} : { asunto_deducido_del_celex: true }),
+      tipo_documento: cx.tipo_documento,
+      tribunal: TRIBUNALES_TJUE[cx.tribunal],
+      fecha: f.fecha ? fmtFecha(f.fecha.replace(/-/g, '')) : null,
+      titulo: tituloLegibleTJUE(f.titulo),
+      ...(f.titulo ? {} : { aviso_idioma: `CELLAR no tiene título en ${IDIOMAS_UE[idioma].nombre} para esta resolución.` }),
+      encontrada_por: f.por.map((l) => IDIOMAS_UE[l].nombre),
+      url: enlaceTJUE(f.celex, idioma),
+      atribucion: atribucionTJUE(f.celex),
+    };
+  });
+  return {
+    fuente: FUENTE_TJUE,
+    tipo: TIPO_TJUE,
+    consultado: hoyISO(),
+    idioma,
+    palabras: Object.fromEntries(ramas),
+    filtros: {
+      tipo: tipo || 'todos',
+      tribunal: tribunal ? TRIBUNALES_TJUE[tribunal] : 'ambos',
+      anios: desde === null && hasta === null ? 'todos' : `${desde ?? 'inicio'}-${hasta ?? 'hoy'}`,
+    },
+    resultados: resoluciones.length,
+    hay_mas: todas.length > limite || filas.length >= (limite + 1) * ramas.length,
+    resoluciones,
+    ...(resoluciones.length ? {} : { resultado: 'sin resultados', detalle: 'Ningún título en ese idioma contiene todas esas palabras (con el tipo, el tribunal y los años pedidos, si se acotaron). No significa que no exista la resolución: prueba con menos palabras, con tildes, con otra palabra del título o con un prefijo terminado en *.' }),
+    aviso: AVISO_TJUE,
+  };
+}
+
+/* --- Texto de las resoluciones (fase B): documento, extracción de apartados, límites y caché --- */
+
+let tjueCacheDisco = TJUE_CACHE_DISCO;
+const RE_EXPRESION_CELLAR = /^https?:\/\/publications\.europa\.eu\/resource\/cellar\/[0-9a-f-]+\.\d+$/i;
+const NOTA_TEXTO_TJUE = 'Texto extraído y limpiado del documento de CELLAR (sin notas al pie ni formato). No es la versión auténtica.';
+
+/** Expresiones html/xhtml de una resolución en UNA lengua (la lengua va en la consulta, nunca en Accept-Language). */
+async function expresionesTJUE(celex, idioma) {
+  const filas = await sparqlUE(
+    PREFIJO_CDM +
+      `SELECT DISTINCT ?e ?tipo WHERE { ?w cdm:resource_legal_id_celex "${celex}"${XSD_STRING} . FILTER NOT EXISTS { ?w cdm:do_not_index ?x }
+  ?e cdm:expression_belongs_to_work ?w ; cdm:expression_uses_language <${LENGUA_UE}${IDIOMAS_UE[idioma].codigo}> .
+  ?m cdm:manifestation_manifests_expression ?e ; cdm:manifestation_type ?tipo . FILTER(STR(?tipo) IN ("xhtml", "html")) }`,
+    TJUE_TTL_PROVISIONAL_MS
+  );
+  const vistas = new Set();
+  return filas
+    .filter((f) => f.e && RE_EXPRESION_CELLAR.test(f.e) && (f.tipo === 'html' || f.tipo === 'xhtml'))
+    .filter((f) => !vistas.has(f.e + f.tipo) && vistas.add(f.e + f.tipo))
+    .sort((a, b) => (a.tipo === b.tipo ? 0 : a.tipo === 'html' ? -1 : 1)); // html antes que xhtml (diseño 2.4)
+}
+
+/**
+ * Documento de una resolución: prueba las manifestaciones en orden (html primero); un 404 pasa a la
+ * siguiente (caso real: el xhtml listado de 61990CJ0006 y 62004CJ0144 da 404). Devuelve
+ * { estado: 'OK', html, tipo } | { estado: 'IDIOMA_NO_DISPONIBLE', otra_lengua_disponible } | { estado: 'SIN_TEXTO' }.
+ */
+async function documentoTJUE(celex, idioma) {
+  if (!RE_CELEX_TJUE.test(celex)) throw new Error(MSG_REFERENCIA_TJUE);
+  const lengua = idiomaUE(idioma);
+  const expresiones = await expresionesTJUE(celex, lengua);
+  if (!expresiones.length) {
+    const otra = lengua === 'es' ? 'en' : 'es';
+    const hayOtra = (await expresionesTJUE(celex, otra)).length > 0;
+    return { estado: 'IDIOMA_NO_DISPONIBLE', otra_lengua_disponible: hayOtra ? otra : null };
+  }
+  for (const ex of expresiones) {
+    const { status, body } = await httpGet(new URL(ex.e).pathname, ex.tipo === 'xhtml' ? 'application/xhtml+xml' : 'text/html', 0, UE_HOST);
+    if (status === 404 || status === 406 || status === 410) continue;
+    if (status >= 400) throw new ApiError(status, `${UE_HOST} respondió ${status} al pedir el texto de ${celex}.`);
+    if (body && /<p\b/i.test(body)) return { estado: 'OK', html: body, tipo: ex.tipo };
+  }
+  return { estado: 'SIN_TEXTO' };
+}
+
+/** Fragmento HTML → texto: sin llamadas a notas, sin el ancla del número, espacios normalizados. */
+function textoFragmentoTJUE(html) {
+  const sinNotas = String(html)
+    .replace(/\s+/g, ' ') // los saltos de línea del código fuente no son párrafos (HTML de 2005)
+    .replace(/<span\b[^>]*class\s*=\s*["']?(?:coj-)?note\b[^>]*>[\s\S]*?<\/span>/gi, '')
+    .replace(/<a\b[^>]*(?:name|href)\s*=\s*["']?#?Foot(?:note|ref)[^>]*>[\s\S]*?<\/a>/gi, '')
+    .replace(/<a\b[^>]*name\s*=\s*["']?point\d+["']?[^>]*>[\s\S]*?<\/a>/gi, '');
+  return xmlATexto(sinNotas)
+    .replace(/ /g, ' ')
+    .replace(/\s*\(\s*\)/g, '')
+    .split('\n')
+    .map((l) => l.replace(/[ \t]+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+const claseTJUE = (attrs) => {
+  const m = /class\s*=\s*["']?([^"'>]+)/i.exec(attrs || '');
+  return m ? m[1].trim() : '';
+};
+const RE_PROVISIONAL_TJUE = /Edici[oó]n provisional|Provisional (?:text|edition)/i;
+const esProvisionalTJUE = (cuerpo) => RE_PROVISIONAL_TJUE.test(textoFragmentoTJUE(String(cuerpo).slice(0, 4000)));
+const cuerpoTJUE = (html) => {
+  const i = String(html).search(/<body\b/i);
+  return i >= 0 ? String(html).slice(i) : String(html);
+};
+const esFirmaOLenguaTJUE = (t) => /^(Firmas?|Signatures?|Firmado|Pronunciad[ao] en audiencia|Delivered in open court)\b/i.test(t) || /^\*?\s*(Lengua de procedimiento|Language of the case)\b/i.test(t);
+
+const RE_PUNTO_FALLO_TJUE = /^\d{1,2}[).]\s/; // "1)" en castellano; "1." en el inglés antiguo (61990CJ0006)
+/** Fallo a partir de sus párrafos: introducción (hasta el primer punto "1)") y puntos; un párrafo sin número sigue al punto anterior. */
+function falloDeParrafosTJUE(parrafos) {
+  const ps = parrafos.map((p) => p.trim()).filter((p) => p && !esFirmaOLenguaTJUE(p));
+  if (!ps.length) return null;
+  const unir = (a, b) => (/[.;:]$/.test(a) ? `${a}\n${b}` : `${a} ${b}`);
+  const primero = ps.findIndex((p) => RE_PUNTO_FALLO_TJUE.test(p));
+  let introduccion;
+  let resto;
+  if (primero > 0) { introduccion = ps.slice(0, primero).join(' '); resto = ps.slice(primero); }
+  else if (primero === 0) { introduccion = null; resto = ps; }
+  else { introduccion = ps[0]; resto = ps.slice(1).length ? [ps.slice(1).reduce(unir)] : []; }
+  const puntos = [];
+  for (const p of resto) {
+    if (RE_PUNTO_FALLO_TJUE.test(p) || !puntos.length) puntos.push(p);
+    else puntos[puntos.length - 1] = unir(puntos[puntos.length - 1], p);
+  }
+  return { introduccion, puntos };
+}
+
+/** Pila de títulos vigentes → `seccion` del apartado (el de nivel más bajo) e índice con primer_apartado. */
+function crearTitulosTJUE() {
+  const pila = [];
+  const indice = [];
+  return {
+    indice,
+    titulo(nivel, titulo) {
+      if (!titulo) return;
+      pila.length = Math.max(0, nivel - 1);
+      pila[nivel - 1] = titulo;
+      indice.push({ nivel, titulo, primer_apartado: null });
+    },
+    apartado(numero) {
+      for (const e of indice) if (e.primer_apartado === null) e.primer_apartado = numero;
+      for (let i = pila.length - 1; i >= 0; i--) if (pila[i]) return pila[i];
+      return null;
+    },
+  };
+}
+
+/** Formato A — HTML 4 de CURIA (clases C01…, C04-C06, C41/C30…, C77). Número del NAME="pointN" o, si no hay (2005), del texto. */
+function extraerCuriaHtml(html) {
+  let cuerpo = cuerpoTJUE(html);
+  const primerC01 = cuerpo.search(/class\s*=\s*["']?C01PointnumeroteAltN/i);
+  const hr = primerC01 >= 0 ? cuerpo.slice(primerC01).search(/<hr\b/i) : -1;
+  if (hr >= 0) cuerpo = cuerpo.slice(0, primerC01 + hr); // tras el <HR> solo hay notas al pie
+  const t = crearTitulosTJUE();
+  const encabezado = [];
+  const apartados = [];
+  let actual = null;
+  let falloPs = null;
+  const re = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
+  let m;
+  while ((m = re.exec(cuerpo))) {
+    const cls = claseTJUE(m[1]);
+    if (/^C77/i.test(cls)) break;
+    if (/^C42|Footnote/i.test(cls)) continue;
+    const titulo = /^C0([456])Titre/i.exec(cls);
+    if (titulo) { t.titulo(Number(titulo[1]) - 3, textoFragmentoTJUE(m[2])); actual = null; continue; }
+    if (/^C01Point/i.test(cls)) {
+      const ancla = /name\s*=\s*["']?point(\d+)/i.exec(m[2]);
+      let texto = textoFragmentoTJUE(m[2]);
+      let numero = ancla ? Number(ancla[1]) : null;
+      const lider = /^(\d{1,4})\.?\s+/.exec(texto);
+      if (lider && (numero === null || Number(lider[1]) === numero)) { numero = Number(lider[1]); texto = texto.slice(lider[0].length); }
+      if (numero === null) { if (actual) actual.partes.push(texto); continue; }
+      actual = { numero, seccion: t.apartado(numero), partes: [texto] };
+      apartados.push(actual);
+      falloPs = null;
+      continue;
+    }
+    if (/^C41Dispositif/i.test(cls)) { falloPs = [textoFragmentoTJUE(m[2])]; actual = null; continue; }
+    const texto = textoFragmentoTJUE(m[2]);
+    if (!texto) continue;
+    if (falloPs) { falloPs.push(texto); continue; }
+    if (actual) { actual.partes.push(texto); continue; }
+    if (!apartados.length && /^C(19|71)/i.test(cls)) encabezado.push(texto);
+  }
+  return {
+    formato: 'curia-html',
+    provisional: esProvisionalTJUE(cuerpo),
+    encabezado,
+    indice: t.indice,
+    apartados: apartados.map((a) => ({ numero: a.numero, seccion: a.seccion, texto: a.partes.filter(Boolean).join('\n') })),
+    fallo: falloPs ? falloDeParrafosTJUE(falloPs) : null,
+  };
+}
+
+/** Formato B — HTML 4 antiguo de EUR-Lex sin clases: secciones por <h2>; apartados "N texto" solo en Motivación y Costas. */
+function extraerEurlexAntiguo(html) {
+  const cuerpo = cuerpoTJUE(html);
+  const partes = cuerpo.split(/<h2\b[^>]*>([\s\S]*?)<\/h2>/i);
+  const secciones = [];
+  for (let i = 1; i < partes.length; i += 2) secciones.push({ nombre: textoFragmentoTJUE(partes[i]), html: partes[i + 1] || '' });
+  const parrafos = (h) => String(h).split(/<p\b[^>]*>|<\/p>/i).map(textoFragmentoTJUE).flatMap((x) => x.split('\n')).map((x) => x.trim()).filter(Boolean);
+  const t = crearTitulosTJUE();
+  const apartados = [];
+  let ultimo = 0;
+  for (const s of secciones.filter((x) => /^(Motivaci[oó]n|Grounds|Decisi[oó]n sobre las costas|Decision on costs)/i.test(x.nombre))) {
+    for (const p of parrafos(s.html)) {
+      const n = /^(\d{1,4})\s+(\S[\s\S]*)$/.exec(p);
+      if (n && Number(n[1]) === ultimo + 1) {
+        ultimo = Number(n[1]);
+        t.apartado(ultimo); // primer_apartado del índice (sin `seccion`: diseño, formato B)
+        apartados.push({ numero: ultimo, seccion: null, partes: [n[2]] });
+      } else if (apartados.length && (p.length > 120 || /[.;:,»”)\]]$/.test(p))) {
+        apartados[apartados.length - 1].partes.push(p);
+      } else if (p.length <= 120) {
+        t.titulo(1, p);
+      }
+    }
+  }
+  const fallo = secciones.find((x) => /^(Parte dispositiva|Operative part)/i.test(x.nombre));
+  const trasH1 = cuerpo.slice(Math.max(0, cuerpo.search(/<\/h1>/i)));
+  const strong = /<strong\b[^>]*>([\s\S]*?)<\/strong>/i.exec(trasH1);
+  return {
+    formato: 'eurlex-antiguo',
+    provisional: esProvisionalTJUE(cuerpo),
+    encabezado: strong ? [textoFragmentoTJUE(strong[1])] : [],
+    indice: t.indice,
+    apartados: apartados.map((a) => ({ numero: a.numero, seccion: null, texto: a.partes.join('\n') })),
+    fallo: fallo ? falloDeParrafosTJUE(parrafos(fallo.html)) : null,
+  };
+}
+
+/**
+ * Formato C — XHTML de la Recopilación electrónica: `coj-count` (o `count`, sin prefijo, visto en una sentencia
+ * de 2015) con id="pointN" en una celda y el texto en la(s) celda(s) siguiente(s). El apartado acaba al cerrarse su
+ * tabla. Títulos: `title-grseq-N` (2015) o párrafo de nivel superior solo en negrita (conclusiones, con índice coj-NTOCn).
+ */
+function extraerRecopilacionXhtml(html) {
+  const cuerpo = cuerpoTJUE(html)
+    .replace(/<p\b[^>]*class\s*=\s*["'](?:coj-)?note\b[^"']*["'][^>]*>[\s\S]*?<\/p>/gi, '')
+    .replace(/<hr\b[^>]*>/gi, '');
+  const toc = new Map();
+  for (const x of cuerpo.matchAll(/<p\b[^>]*class\s*=\s*["']coj-NTOC(\d)["'][^>]*>([\s\S]*?)<\/p>/gi)) toc.set(norm(textoFragmentoTJUE(x[2])), Math.max(1, Number(x[1]) - 1));
+  const nivelTitulo = (texto) => {
+    if (toc.has(norm(texto))) return toc.get(norm(texto));
+    if (/^[IVXLC]+\.\s/.test(texto)) return 1;
+    if (/^[A-Z]\.\s/.test(texto)) return 2;
+    if (/^\d+\)\s|^\d+\.\s/.test(texto)) return 3;
+    return 4;
+  };
+  const t = crearTitulosTJUE();
+  const encabezado = [];
+  const apartados = [];
+  const resto = [];
+  let actual = null;
+  let marca = null;
+  let profundidad = 0;
+  const re = /<(\/?)table\b[^>]*>|<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
+  let m;
+  while ((m = re.exec(cuerpo))) {
+    if (m[2] === undefined) { // <table> o </table>
+      if (m[1] === '/') {
+        profundidad = Math.max(0, profundidad - 1);
+        if (actual && profundidad < actual.profundidad) actual = null;
+      } else profundidad++;
+      continue;
+    }
+    const attrs = m[2] || '';
+    const cls = claseTJUE(attrs);
+    if (/coj-NTOC/i.test(cls)) continue;
+    const punto = /\bid\s*=\s*["']point(\d+)["']/i.exec(attrs);
+    if (/^(?:coj-)?count\b/i.test(cls) && punto) {
+      const numero = Number(punto[1]);
+      actual = { numero, seccion: t.apartado(numero), profundidad, partes: [] };
+      apartados.push(actual);
+      marca = null;
+      continue;
+    }
+    const texto = textoFragmentoTJUE(m[3]);
+    if (!texto) continue;
+    const grseq = /^(?:coj-)?title-grseq-(\d)/i.exec(cls);
+    const soloNegrita = /^(?:coj-)?normal$/i.test(cls) && !m[3].replace(/<span\b[^>]*class\s*=\s*["'](?:coj-)?bold["'][^>]*>[\s\S]*?<\/span>/gi, '').replace(/<[^>]+>/g, '').trim();
+    if (profundidad === 0 && !actual && (grseq || (soloNegrita && (toc.has(norm(texto)) || /^([IVXLC]+|[A-Z]|\d+)[.)]\s/.test(texto))))) {
+      t.titulo(grseq ? Math.max(1, Number(grseq[1]) - 1) : nivelTitulo(texto), texto);
+      continue;
+    }
+    if (/^(?:coj-)?count\b/i.test(cls)) { marca = texto; continue; } // "–", "a)", "1)": se antepone al párrafo siguiente
+    const conMarca = marca ? `${marca} ${texto}` : texto;
+    marca = null;
+    if (actual) actual.partes.push(conMarca);
+    else if (apartados.length) resto.push(conMarca);
+    else if (/^(?:coj-)?(sum-title-1|index)$/i.test(cls)) encabezado.push(texto);
+  }
+  const posibleFallo = resto.filter((p) => !esFirmaOLenguaTJUE(p));
+  const esFallo = posibleFallo.length && (/:$/.test(posibleFallo[0]) || /\b(declara|decide|resuelve|dispone|ordena|declares|rules|orders|hereby)\b/i.test(posibleFallo[0]));
+  return {
+    formato: 'recopilacion-xhtml',
+    provisional: esProvisionalTJUE(cuerpo),
+    encabezado: encabezado.filter((x) => !/^(Índice|Sentencia|Auto|Contents|Judgment|Order)$/i.test(x)),
+    indice: t.indice,
+    apartados: apartados.map((a) => ({ numero: a.numero, seccion: a.seccion, texto: a.partes.join('\n') })),
+    fallo: esFallo ? falloDeParrafosTJUE(posibleFallo) : null,
+  };
+}
+
+/** Elige el extractor por detección (no por fecha). Sin apartados reconocibles → null (SIN_ESTRUCTURA). */
+function estructuraJurisprudenciaTJUE(html) {
+  const h = String(html || '');
+  let est = null;
+  if (/class\s*=\s*["']?C01PointnumeroteAltN/i.test(h)) est = extraerCuriaHtml(h);
+  else if (/class\s*=\s*["'](?:coj-)?count["'][^>]*\bid\s*=\s*["']point\d+/i.test(h)) est = extraerRecopilacionXhtml(h);
+  else if (/<h2\b[^>]*>\s*(?:Motivaci[oó]n|Grounds)\b/i.test(h)) est = extraerEurlexAntiguo(h);
+  return est && est.apartados.length ? est : null;
+}
+
+/** Un apartado de más de TJUE_MAX_CARACTERES_APARTADO se corta en un límite de frase; nunca se resume ni se rellena. */
+function cortarTextoTJUE(texto, max = TJUE_MAX_CARACTERES_APARTADO) {
+  if (texto.length <= max) return { texto, truncado: false };
+  const trozo = texto.slice(0, max);
+  let corte = Math.max(trozo.lastIndexOf('. '), trozo.lastIndexOf('.\n'), trozo.lastIndexOf('; '), trozo.lastIndexOf(';\n'));
+  corte = corte >= max / 2 ? corte + 1 : trozo.lastIndexOf(' ') > max / 2 ? trozo.lastIndexOf(' ') : max;
+  const cortado = texto.slice(0, corte).trimEnd();
+  return { texto: cortado, truncado: true, caracteres_omitidos: texto.length - cortado.length };
+}
+
+/** Estructura ya extraída (no el HTML) en caché: memoria 15 min y disco (si tjueCacheDisco), 24 h si provisional, 7 días si no. */
+async function estructuraDocumentoTJUE(celex, idioma) {
+  const key = `TJUEDOC|${celex}|${idioma}`;
+  const mem = cacheGet(key);
+  if (mem) return mem;
+  if (tjueCacheDisco) {
+    const disco = cacheDiskGet(key, TJUE_TTL_DEFINITIVO_MS);
+    if (disco && disco.estado === 'OK' && !(disco.provisional && Date.now() - (disco.guardado || 0) > TJUE_TTL_PROVISIONAL_MS)) {
+      cacheSet(key, disco);
+      return disco;
+    }
+  }
+  const doc = await documentoTJUE(celex, idioma);
+  if (doc.estado !== 'OK') return doc;
+  const est = estructuraJurisprudenciaTJUE(doc.html);
+  if (!est) return { estado: 'SIN_ESTRUCTURA', manifestacion: doc.tipo };
+  const r = { estado: 'OK', manifestacion: doc.tipo, guardado: Date.now(), ...est };
+  cacheSet(key, r);
+  if (tjueCacheDisco) cacheDiskSet(key, r);
+  return r;
+}
+
+const ttlEstructuraTJUE = (est) => (est && est.provisional ? TJUE_TTL_PROVISIONAL_MS : TJUE_TTL_DEFINITIVO_MS);
+
+function enteroPositivoTJUE(v, nombre) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1) throw new Error(`${nombre} debe ser un número entero positivo.`);
+  return n;
+}
+
+/** Índice con rango de apartados por título ("3-12"): hasta el siguiente título de nivel igual o superior. */
+function indiceConRangosTJUE(est) {
+  const ultimo = est.apartados.length ? est.apartados[est.apartados.length - 1].numero : null;
+  return est.indice.map((e, i) => {
+    if (e.primer_apartado === null) return { nivel: e.nivel, titulo: e.titulo, apartados: null };
+    const sig = est.indice.slice(i + 1).find((x) => x.nivel <= e.nivel && x.primer_apartado !== null && x.primer_apartado > e.primer_apartado);
+    const fin = sig ? sig.primer_apartado - 1 : ultimo;
+    return { nivel: e.nivel, titulo: e.titulo, apartados: fin > e.primer_apartado ? `${e.primer_apartado}-${fin}` : String(e.primer_apartado) };
+  });
+}
+
+/**
+ * Texto de una resolución del TJUE: sin apartados ni fallo → solo el índice; con apartados → como máximo
+ * TJUE_MAX_APARTADOS y TJUE_MAX_CARACTERES, cortando por apartado entero, con `siguiente`; `fallo: true` → el fallo.
+ */
+async function textoJurisprudenciaTJUE(referencia, opciones = {}) {
+  const lengua = idiomaUE(opciones.idioma);
+  const vacio = (v) => v === undefined || v === null || v === '';
+  // Parámetros: se validan antes de tocar la red.
+  let lista = null;
+  if (!vacio(opciones.apartados)) {
+    const arr = Array.isArray(opciones.apartados) ? opciones.apartados : [opciones.apartados];
+    if (!arr.length) throw new Error('"apartados" no puede ser una lista vacía.');
+    if (arr.length > TJUE_MAX_APARTADOS) throw new Error(`Como máximo ${TJUE_MAX_APARTADOS} apartados por llamada en "apartados"; pide el resto en otra llamada.`);
+    lista = [...new Set(arr.map((v) => enteroPositivoTJUE(v, 'Cada apartado')))];
+  }
+  const desde = vacio(opciones.apartado_desde) ? null : enteroPositivoTJUE(opciones.apartado_desde, 'apartado_desde');
+  const hasta = vacio(opciones.apartado_hasta) ? null : enteroPositivoTJUE(opciones.apartado_hasta, 'apartado_hasta');
+  if (lista && (desde !== null || hasta !== null)) throw new Error('Usa "apartados" o "apartado_desde"/"apartado_hasta", no los dos.');
+  if (desde !== null && hasta !== null && hasta < desde) throw new Error('apartado_hasta no puede ser menor que apartado_desde.');
+  const quiereFallo = opciones.fallo === true;
+  const modoApartados = Boolean(lista) || desde !== null || hasta !== null;
+
+  const base = { fuente: FUENTE_TJUE, tipo: TIPO_TJUE, consultado: hoyISO(), idioma: lengua };
+  const r = await resolverReferenciaTJUE(referencia, { tipo: opciones.tipo });
+  if (r.estado !== 'OK') {
+    const { obra, ...resto } = r;
+    return { ...base, ...resto, aviso: AVISO_TJUE };
+  }
+  const { obra } = r;
+  const cx = partesCelexTJUE(obra.celex);
+  const titulo = obra.titulos[lengua] || obra.titulos.es || obra.titulos.en;
+  const meta = {
+    celex: obra.celex,
+    ecli: obra.ecli || null,
+    asunto: asuntoDeTituloTJUE(titulo) || asuntoDeCelexTJUE(obra.celex),
+    tipo_documento: cx.tipo_documento,
+    fecha: obra.fecha ? fmtFecha(String(obra.fecha).replace(/-/g, '')) : null,
+  };
+  const url = enlaceTJUE(obra.celex, lengua);
+  const pie = { url, atribucion: atribucionTJUE(obra.celex), aviso: AVISO_TJUE };
+  if (!TJUE_TEXTO_ACTIVO) {
+    return { ...base, estado: 'TEXTO_NO_DISPONIBLE_POR_LICENCIA', ...meta, detalle: 'Por ahora solo se ofrecen los metadatos de las resoluciones; el texto, en el enlace "url".', ...pie };
+  }
+  const est = await estructuraDocumentoTJUE(obra.celex, lengua);
+  if (est.estado === 'IDIOMA_NO_DISPONIBLE') {
+    const otra = est.otra_lengua_disponible;
+    return {
+      ...base, estado: 'IDIOMA_NO_DISPONIBLE', ...meta, otra_lengua_disponible: otra,
+      detalle: otra
+        ? `CELLAR no tiene esta resolución en ${IDIOMAS_UE[lengua].nombre}, sí en ${IDIOMAS_UE[otra].nombre}. No cambio de idioma por mi cuenta: pídela con idioma "${otra}" si el usuario lo acepta.`
+        : `CELLAR no tiene el texto de esta resolución ni en castellano ni en inglés (muchos autos solo existen en la lengua de procedimiento y en francés). Consulta el enlace "url".`,
+      ...pie,
+    };
+  }
+  if (est.estado === 'SIN_TEXTO') {
+    return { ...base, estado: 'SIN_TEXTO', ...meta, detalle: 'CELLAR lista la resolución pero no sirve ningún documento html/xhtml utilizable. Consulta el enlace "url".', ...pie };
+  }
+  if (est.estado === 'SIN_ESTRUCTURA') {
+    return { ...base, estado: 'SIN_ESTRUCTURA', ...meta, detalle: 'El documento existe pero no localizo en él apartados numerados; no devuelvo texto sin estructura. Consulta el enlace "url".', ...pie };
+  }
+
+  const total = est.apartados.length;
+  const ultimo = total ? est.apartados[total - 1].numero : 0;
+  const comun = {
+    ...base, estado: 'OK', ...meta,
+    provisional: est.provisional,
+    formato_origen: est.formato,
+    apartados_totales: total,
+  };
+  if (!modoApartados && !quiereFallo) {
+    return {
+      ...comun,
+      modo: 'indice',
+      encabezado: est.encabezado.slice(0, 6),
+      indice: indiceConRangosTJUE(est),
+      primer_apartado: total ? est.apartados[0].numero : null,
+      ultimo_apartado: ultimo || null,
+      tiene_fallo: Boolean(est.fallo),
+      caracteres_totales: est.apartados.reduce((s, a) => s + a.texto.length, 0),
+      detalle: `Solo el índice. Pide los apartados que necesites ("apartados" o "apartado_desde"/"apartado_hasta", como máximo ${TJUE_MAX_APARTADOS} y ${TJUE_MAX_CARACTERES} caracteres por llamada) o "fallo": true.`,
+      ...pie, nota: NOTA_TEXTO_TJUE,
+    };
+  }
+
+  const salida = { ...comun };
+  if (modoApartados) {
+    const porNumero = new Map(est.apartados.map((a) => [a.numero, a]));
+    let pedidos;
+    if (lista) pedidos = lista;
+    else {
+      const d = desde ?? (est.apartados[0] ? est.apartados[0].numero : 1);
+      const h = Math.min(hasta ?? ultimo, ultimo);
+      pedidos = est.apartados.filter((a) => a.numero >= d && a.numero <= h).map((a) => a.numero);
+    }
+    const encontrados = pedidos.filter((n) => porNumero.has(n));
+    const noEncontrados = lista ? lista.filter((n) => !porNumero.has(n)) : [];
+    if (!encontrados.length) {
+      return {
+        ...base, estado: 'APARTADO_NO_ENCONTRADO', ...meta, apartados_totales: total,
+        primer_apartado: total ? est.apartados[0].numero : null, ultimo_apartado: ultimo || null,
+        detalle: `La resolución no tiene ese apartado (tiene ${total}, del ${total ? est.apartados[0].numero : '-'} al ${ultimo || '-'}).`,
+        ...pie,
+      };
+    }
+    const devueltos = [];
+    let caracteres = 0;
+    let truncado = false;
+    for (const n of encontrados) {
+      if (devueltos.length >= TJUE_MAX_APARTADOS) break;
+      const a = porNumero.get(n);
+      const c = cortarTextoTJUE(a.texto);
+      if (devueltos.length && caracteres + c.texto.length > TJUE_MAX_CARACTERES) break;
+      caracteres += c.texto.length;
+      if (c.truncado) truncado = true;
+      devueltos.push({ numero: a.numero, seccion: a.seccion, texto: c.texto, ...(c.truncado ? { truncado: true, caracteres_omitidos: c.caracteres_omitidos } : {}) });
+    }
+    const pendientes = encontrados.slice(devueltos.length);
+    salida.apartados = devueltos;
+    salida.truncado = truncado;
+    if (pendientes.length) salida.siguiente = lista ? { apartados: pendientes } : { apartado_desde: pendientes[0], ...(hasta !== null ? { apartado_hasta: hasta } : {}) };
+    if (noEncontrados.length) salida.apartados_no_encontrados = noEncontrados;
+  }
+  if (quiereFallo) {
+    if (est.fallo) {
+      const intro = est.fallo.introduccion ? cortarTextoTJUE(est.fallo.introduccion) : null;
+      const puntos = est.fallo.puntos.map((p) => cortarTextoTJUE(p));
+      salida.fallo = { introduccion: intro ? intro.texto : null, puntos: puntos.map((p) => p.texto) };
+      if (puntos.some((p) => p.truncado) || (intro && intro.truncado)) salida.fallo.truncado = true;
+    } else {
+      salida.fallo = null;
+      salida.detalle_fallo = cx.tipo === 'conclusiones'
+        ? 'Las conclusiones del Abogado General no tienen fallo: proponen una respuesta al Tribunal (suele estar en los últimos apartados).'
+        : 'No localizo el fallo en el documento. Consulta el enlace "url".';
+    }
+  }
+  return { ...salida, ...pie, nota: NOTA_TEXTO_TJUE };
+}
+
+/** Fecha citada («19/11/2026», «1-2-2026», «2026-11-19») → «AAAA-MM-DD»; error si no es una fecha real. */
+function fechaCitadaTJUE(v) {
+  const s = String(v ?? '').trim();
+  let m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(s);
+  let a, mes, d;
+  if (m) [, d, mes, a] = m;
+  else if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s))) [, a, mes, d] = m;
+  else throw new Error('fecha no válida: usa DD/MM/AAAA o AAAA-MM-DD.');
+  const iso = `${a}-${String(mes).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const f = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(f.getTime()) || f.toISOString().slice(0, 10) !== iso) throw new Error('fecha no válida: usa DD/MM/AAAA o AAAA-MM-DD.');
+  return iso;
+}
+
+/** ECLI citado (con o sin «ECLI:», minúsculas, espacios) → forma canónica; error si no es del TJ ni del TG. */
+function ecliCitadoTJUE(v) {
+  const s = String(v ?? '').replace(/\s+/g, '').toUpperCase();
+  const e = /^EU:/.test(s) ? 'ECLI:' + s : s;
+  if (!RE_ECLI_TJUE.test(e)) throw new Error('ecli no válido: forma "ECLI:EU:C:2026:994" (C = Tribunal de Justicia, T = Tribunal General).');
+  return e;
+}
+
+const fechaLegibleTJUE = (iso) => (iso ? fmtFecha(String(iso).replace(/-/g, '')) : null);
+
+/**
+ * Verifica una cita de jurisprudencia del TJUE contra CELLAR. Orden (diseño 1.5), parando en la primera
+ * discrepancia: existe → ECLI → fecha → tipo → apartado (y entonces su texto, con los límites de
+ * textoJurisprudenciaTJUE). Comprueba los DATOS de la cita, no lo que el escrito atribuye a la resolución:
+ * eso solo se comprueba leyendo el apartado. Nunca corrige la cita por su cuenta (regla 4).
+ */
+async function verificarJurisprudenciaTJUE(p = {}) {
+  const lengua = idiomaUE(p.idioma);
+  const vacio = (v) => v === undefined || v === null || v === '';
+  // Parámetros: se validan todos antes de tocar la red.
+  const tipoCitado = tipoPedidoTJUE(p.tipo);
+  const ecliCitado = vacio(p.ecli) ? null : ecliCitadoTJUE(p.ecli);
+  const fechaCitada = vacio(p.fecha) ? null : fechaCitadaTJUE(p.fecha);
+  const apartado = vacio(p.apartado) ? null : enteroPositivoTJUE(p.apartado, 'apartado');
+  const base = { fuente: FUENTE_TJUE, tipo: TIPO_TJUE, consultado: hoyISO(), idioma: lengua };
+  const pie = { aviso: AVISO_TJUE };
+
+  // 1) ¿Existe? Con el tipo citado si lo hay: «la sentencia C-…» busca la sentencia del asunto.
+  let r = await resolverReferenciaTJUE(p.referencia, { tipo: tipoCitado });
+  if (r.estado === 'NO_RESUELTA' && tipoCitado && r.documentos && r.documentos.length) {
+    // El asunto existe pero no hay resolución del tipo citado: discrepancia de tipo, no «no existe».
+    return {
+      ...base, estado: 'DISCREPANCIA', campo: 'tipo', citado: tipoCitado,
+      en_cellar: [...new Set(r.documentos.map((d) => d.tipo_documento))],
+      asunto: r.asunto || null, documentos_del_asunto: r.documentos,
+      detalle: `CELLAR no tiene ninguna resolución de tipo "${tipoCitado}" en ese asunto; sí las de documentos_del_asunto. No corrijas la cita sin decírselo al usuario.`,
+      ...pie,
+    };
+  }
+  if (r.estado !== 'OK') {
+    const { obra, ...resto } = r;
+    return { ...base, ...resto, ...pie };
+  }
+  const { obra } = r;
+  const cx = partesCelexTJUE(obra.celex);
+  const titulo = obra.titulos[lengua] || obra.titulos.es || obra.titulos.en;
+  const asunto = asuntoDeTituloTJUE(titulo) || asuntoDeCelexTJUE(obra.celex);
+  const ident = {
+    resuelta_por: r.resuelta_por,
+    celex: obra.celex,
+    ecli: obra.ecli || null,
+    asunto,
+    tipo_documento: cx.tipo_documento,
+    tribunal: TRIBUNALES_TJUE[cx.tribunal],
+    fecha: fechaLegibleTJUE(obra.fecha),
+  };
+  const enlaces = { url: enlaceTJUE(obra.celex, lengua), atribucion: atribucionTJUE(obra.celex) };
+  const urlCuria = urlCuriaTJUE(asunto, lengua);
+  if (urlCuria) Object.assign(enlaces, { url_curia: urlCuria, nota_url_curia: NOTA_URL_CURIA });
+  const discrepancia = (campo, citado, enCellar, detalle, extra = {}) => ({
+    ...base, estado: 'DISCREPANCIA', campo, citado, en_cellar: enCellar, ...ident, ...extra,
+    detalle: `${detalle} No corrijas la cita sin decírselo al usuario.`, ...enlaces, ...pie,
+  });
+  const comprobado = { existe: 'sí' };
+  const noComprobado = [];
+
+  // 2) ECLI
+  if (ecliCitado) {
+    if (!obra.ecli) {
+      noComprobado.push('ecli');
+      comprobado.ecli = 'no comprobable: CELLAR no da ECLI para esta resolución';
+    } else if (obra.ecli !== ecliCitado) {
+      const otro = (r.documentos || []).find((d) => d.ecli === ecliCitado);
+      return discrepancia('ecli', ecliCitado, obra.ecli,
+        otro
+          ? `El ECLI citado es el de otro documento del mismo asunto (${otro.tipo_documento}, ${otro.celex}), no el de esta resolución.`
+          : 'El ECLI citado no es el de esa resolución según CELLAR.',
+        otro ? { ecli_citado_corresponde_a: otro } : {});
+    } else comprobado.ecli = 'coincide';
+  }
+
+  // 3) Fecha
+  if (fechaCitada) {
+    if (!obra.fecha) {
+      noComprobado.push('fecha');
+      comprobado.fecha = 'no comprobable: CELLAR no da fecha para esta resolución';
+    } else if (String(obra.fecha).slice(0, 10) !== fechaCitada) {
+      return discrepancia('fecha', fechaLegibleTJUE(fechaCitada), ident.fecha, 'La fecha citada no es la de esa resolución según CELLAR.');
+    } else comprobado.fecha = 'coincide';
+  }
+
+  // 4) Tipo (con referencia por CELEX o ECLI el tipo lo fija el documento, no la búsqueda)
+  if (tipoCitado) {
+    if (cx.tipo !== tipoCitado) {
+      return discrepancia('tipo', tipoCitado, cx.tipo_documento, `Se cita como "${tipoCitado}", pero ese documento es: ${cx.tipo_documento}.`, { documentos_del_asunto: r.documentos });
+    }
+    comprobado.tipo = 'coincide';
+  }
+
+  const nota = 'Comprueba los datos de la cita (existencia, ECLI, fecha, tipo y apartado), no lo que el escrito atribuye a la resolución: eso solo se comprueba leyendo el apartado.';
+  // 5) Apartado: su texto, con los mismos límites y estados que ue_texto_jurisprudencia.
+  if (apartado !== null) {
+    const t = await textoJurisprudenciaTJUE(obra.celex, { apartados: [apartado], idioma: lengua });
+    const { fuente, tipo, consultado, idioma, estado, celex, ecli, asunto: _a, tipo_documento, fecha, url, atribucion: _at, aviso, ...resto } = t;
+    if (estado !== 'OK') {
+      return {
+        ...base, estado, ...ident, comprobado, ...(noComprobado.length ? { no_comprobado: noComprobado } : {}),
+        ...resto,
+        ...(estado === 'APARTADO_NO_ENCONTRADO' ? { detalle: `${resto.detalle} La cita señala el apartado ${apartado}: no corrijas la cita sin decírselo al usuario.` } : {}),
+        ...enlaces, ...pie,
+      };
+    }
+    comprobado.apartado = 'existe';
+    return {
+      ...base, estado: 'OK', ...ident, comprobado, ...(noComprobado.length ? { no_comprobado: noComprobado } : {}),
+      ...resto, detalle: nota, ...enlaces, ...pie,
+    };
+  }
+  return {
+    ...base, estado: 'OK', ...ident, comprobado, ...(noComprobado.length ? { no_comprobado: noComprobado } : {}),
+    documentos_del_asunto: r.documentos, detalle: nota, ...enlaces, ...pie,
   };
 }
 
@@ -2715,7 +3851,69 @@ function extraerCitas(texto) {
     const contexto = (etiqueta + ' ' + (m[2] || '')).slice(0, 160).trim();
     citas.push({ tipo: 'norma', cita: etiqueta, numero_oficial: etiqueta, contexto });
   }
+  citas.push(...extraerCitasTJUE(texto));
   return citas;
+}
+
+/* Citas del TJUE (fase E): asunto «C-29/25» / «T-145/24» (con o sin «asunto», con sufijo P, RENV…) y ECLI:EU:C|T:…
+   Solo se detectan; la verificación va a CELLAR (verificarJurisprudenciaTJUE). Tipo y fecha solo se toman de la misma
+   oración y si ahí se nombra al Tribunal de Justicia/General (una «sentencia recurrida» no es la del asunto). El ECLI
+   cercano (<= 40 caracteres, sin «;» entre ambos) se une al asunto; si va suelto, es otra cita. */
+const RE_ASUNTO_EN_TEXTO = /(?<![A-Za-z0-9])([CT])\s*[-\u2010-\u2015\u2212]\s*(\d{1,4})\s*\/\s*(\d{2})(?:\s+(P|RENV|REV|INT|DEP|OP|AJ|R|PPU))?(?![\d/])/g;
+const RE_ECLI_EN_TEXTO = /(?<![A-Za-z0-9])ECLI\s*:\s*EU\s*:\s*([CT])\s*:\s*(\d{4})\s*:\s*(\d{1,5})(?![\d])/gi;
+
+function extraerCitasTJUE(texto) {
+  const t = String(texto || '');
+  const out = [];
+  const vistos = new Set();
+  const eclis = [];
+  let m;
+  RE_ECLI_EN_TEXTO.lastIndex = 0;
+  while ((m = RE_ECLI_EN_TEXTO.exec(t))) {
+    eclis.push({ ini: m.index, fin: m.index + m[0].length, ecli: `ECLI:EU:${m[1].toUpperCase()}:${m[2]}:${m[3]}`, usado: false });
+  }
+  RE_ASUNTO_EN_TEXTO.lastIndex = 0;
+  while ((m = RE_ASUNTO_EN_TEXTO.exec(t))) {
+    const asunto = `${m[1]}-${Number(m[2])}/${m[3]}${m[4] ? ' ' + m[4].toUpperCase() : ''}`;
+    const clave = `J|${asunto}`;
+    // Contexto de la oración, hasta 220 caracteres antes del asunto.
+    let previo = t.slice(Math.max(0, m.index - 220), m.index);
+    previo = previo.slice(Math.max(previo.lastIndexOf('. '), previo.lastIndexOf('; ')) + 1);
+    const c = { tipo: 'jurisprudencia_tjue', cita: asunto, referencia: asunto };
+    if (/Tribunal\s+(?:de\s+Justicia|General)|\bTJUE\b|\bTG\b|Uni[óo]n\s+Europea/i.test(previo)) {
+      const mt = [...previo.matchAll(/\b(sentencia|STJUE|auto|ATJUE|conclusiones)\b/gi)].pop();
+      if (mt) {
+        const w = norm(mt[1]);
+        c.tipo_resolucion = w === 'sentencia' || w === 'stjue' ? 'sentencia' : w === 'auto' || w === 'atjue' ? 'auto' : 'conclusiones';
+        const fs = [...previo.slice(mt.index).matchAll(/\b(\d{1,2})\s+de\s+([a-záéíóúñ]+)\s+de\s+(\d{4})\b/gi)].pop();
+        const mes = fs && MESES_ES[norm(fs[2])];
+        if (mes) c.fecha = `${fs[3]}-${String(mes).padStart(2, '0')}-${String(fs[1]).padStart(2, '0')}`;
+      }
+    }
+    const fin = m.index + m[0].length;
+    const e = eclis.find((x) => {
+      if (x.usado) return false;
+      const [a, b] = x.fin <= m.index ? [x.fin, m.index] : x.ini >= fin ? [fin, x.ini] : [0, -1];
+      return b >= a && b - a <= 40 && !t.slice(a, b).includes(';');
+    });
+    if (e) { e.usado = true; c.ecli = e.ecli; c.cita += ` (${e.ecli})`; }
+    if (vistos.has(clave)) continue;
+    vistos.add(clave);
+    out.push(c);
+  }
+  for (const e of eclis) {
+    if (e.usado || vistos.has(`E|${e.ecli}`)) continue;
+    vistos.add(`E|${e.ecli}`);
+    out.push({ tipo: 'jurisprudencia_tjue', cita: e.ecli, referencia: e.ecli, ecli: e.ecli });
+  }
+  return out;
+}
+
+/** ¿La referencia es un asunto del TJUE o un ECLI europeo (y no una norma)? */
+function esCitaTJUE(texto) {
+  const r = normalizarGuionesTJUE(texto);
+  if (!r) return false;
+  return RE_ASUNTO_TJUE.test(r) || RE_ECLI_TJUE.test(r.replace(/\s+/g, '').toUpperCase());
 }
 
 // B7: `fichaNorma` ya traía `anulada` y `vigencia_agotada`, pero `estado` solo
@@ -2969,6 +4167,22 @@ async function verificarCitaEuskadi(nombreNorma, articulo, contexto) {
   };
 }
 
+// Sin la consulta del TJUE (app de escritorio hasta que haya licencia, regla 16): estado explícito, sin red.
+function tjueNoDisponible(referencia) {
+  return { fuente: FUENTE_TJUE, tipo: TIPO_TJUE, estado: 'NO_RESUELTA', detalle: `"${referencia}" es una resolución del TJUE y la consulta de jurisprudencia europea no está disponible aquí.`, aviso: AVISO_TJUE };
+}
+
+async function verificarCitaTJUEMultifuente(p) {
+  try {
+    return await verificarJurisprudenciaTJUE(p);
+  } catch (e) {
+    // Parámetros citados que no pasan la validación (p. ej. fecha imposible): estado explícito, nada inventado.
+    if (!/host no permitido/.test(e.message) && !/no válid/.test(e.message)) throw e;
+    if (/host no permitido/.test(e.message)) return tjueNoDisponible(p.referencia);
+    return { fuente: FUENTE_TJUE, tipo: TIPO_TJUE, estado: 'NO_RESUELTA', detalle: `No se ha podido comprobar la cita "${p.referencia}": ${e.message}`, aviso: AVISO_TJUE };
+  }
+}
+
 /**
  * Verifica una cita contra el BOE primero; si no se resuelve, lo intenta
  * contra el BOPV (solo posible si la cita trae fecha de disposición). Cada
@@ -2976,13 +4190,15 @@ async function verificarCitaEuskadi(nombreNorma, articulo, contexto) {
  * vino de Euskadi, ni al revés (regla 7 de CLAUDE.md).
  */
 async function verificarCitaMultifuente(nombreNorma, articulo, contexto) {
+  // Una resolución del TJUE (asunto «C-…/…» o ECLI europeo) no es una norma: CELLAR, con la procedencia del TJUE.
+  if (!articulo && esCitaTJUE(nombreNorma)) return verificarCitaTJUEMultifuente({ referencia: nombreNorma });
   // Un acto de la UE no está en el BOE consolidado ni en el BOPV: va directo a CELLAR.
   if (esCitaUE(nombreNorma)) {
     try {
       return await verificarCitaUE(nombreNorma, articulo, 'es');
     } catch (e) {
-      // La app de escritorio repite la lista de hosts como segunda barrera y, mientras
-      // no incluya la UE, una cita europea se queda sin resolver, como antes de la 1.7.0.
+      // Un transporte inyectado repite la lista de hosts como segunda barrera (app de escritorio);
+      // si no incluye la UE, la cita europea se queda sin resolver, con un estado explícito.
       if (!/host no permitido/.test(e.message)) throw e;
       return { fuente: FUENTE_UE, estado: 'NO_RESUELTA', detalle: `"${nombreNorma}" es un acto de la Unión Europea y la consulta de normativa europea no está disponible aquí.` };
     }
@@ -3006,16 +4222,21 @@ async function verificarCitaMultifuente(nombreNorma, articulo, contexto) {
 /**
  * Verifica todas las citas de normas de un escrito (bucle compartido por la
  * herramienta MCP boe_verificar_escrito y la pantalla "Verificar escrito" de
- * la app). Cada resultado lleva su propio `fuente` (BOE o BOPV).
+ * la app). Cada resultado lleva su propio `fuente` (BOE, BOPV, UE o TJUE).
+ * Con `jurisprudenciaTJUE: false` las citas del TJUE no se consultan.
  */
-async function verificarEscrito(texto, { maximo = 25, incluirTexto = false } = {}) {
+async function verificarEscrito(texto, { maximo = 25, incluirTexto = false, jurisprudenciaTJUE = true } = {}) {
   const max = Math.min(Math.max(Number(maximo) || 25, 1), 60);
   const citas = extraerCitas(String(texto || '')).slice(0, max);
   const resultados = [];
   for (const c of citas) {
     try {
       const r =
-        c.tipo === 'articulo'
+        c.tipo === 'jurisprudencia_tjue' && !jurisprudenciaTJUE
+          ? tjueNoDisponible(c.referencia)
+          : c.tipo === 'jurisprudencia_tjue'
+          ? await verificarCitaTJUEMultifuente({ referencia: c.referencia, tipo: c.tipo_resolucion, fecha: c.fecha, ecli: c.ecli })
+          : c.tipo === 'articulo'
           ? await verificarCitaMultifuente(c.norma_texto || '', c.articulo, c.contexto)
           : await verificarCitaMultifuente(c.norma_texto || c.numero_oficial, null, c.contexto);
       if (!incluirTexto) delete r.texto;
@@ -3033,6 +4254,7 @@ async function verificarEscrito(texto, { maximo = 25, incluirTexto = false } = {
       articulos_inexistentes: cuenta('ARTICULO_NO_ENCONTRADO'),
       no_resueltas: cuenta('NO_RESUELTA') + cuenta('IDIOMA_NO_DISPONIBLE') + cuenta('AMBIGUA'),
       sin_comprobar: cuenta('TEXTO_SIN_COMPROBAR'),
+      discrepancias: cuenta('DISCREPANCIA'),
       errores: cuenta('ERROR'),
     },
     detalle: resultados,
@@ -3120,12 +4342,19 @@ module.exports = {
   AVISO_TC, buscarSentenciasTC, textoSentenciaTC,
   // Unión Europea (CELLAR)
   AVISO_UE, FUENTE_UE, ATAJOS_UE, idiomaUE, celexDeCita, esCitaUE, articulosXhtmlUE, claveArticuloUE,
-  fichaActoUE, resolverNormaUE, fichaNormaUE, textoArticuloUE, verificarCitaUE, buscarNormasUE,
+  fichaActoUE, resolverNormaUE, fichaNormaUE, textoArticuloUE, indiceNormaUE, verificarCitaUE, buscarNormasUE,
+  // Unión Europea (jurisprudencia del TJUE, fase A)
+  FUENTE_TJUE, TIPO_TJUE, ATRIBUCION_TJUE, atribucionTJUE, AVISO_TJUE, RE_CELEX_TJUE, RE_ECLI_TJUE, RE_ASUNTO_TJUE, TIPOS_DOC_TJUE, TRIBUNALES_TJUE,
+  TJUE_MAX_CARACTERES, TJUE_MAX_APARTADOS, TJUE_MAX_CARACTERES_APARTADO, TJUE_TTL_PROVISIONAL_MS, TJUE_TTL_DEFINITIVO_MS, TJUE_CACHE_DISCO, TJUE_TEXTO_ACTIVO,
+  parsearAsuntoTJUE, celexAsuntoTJUE, partesCelexTJUE, asuntoDeTituloTJUE, resolverReferenciaTJUE, fichaJurisprudenciaTJUE, buscarJurisprudenciaTJUE,
+  // (fase B: texto)
+  documentoTJUE, estructuraJurisprudenciaTJUE, extraerCuriaHtml, extraerEurlexAntiguo, extraerRecopilacionXhtml, cortarTextoTJUE,
+  ttlEstructuraTJUE, textoJurisprudenciaTJUE, verificarJurisprudenciaTJUE, urlCuriaTJUE, NOTA_URL_CURIA,
   // BORME
   AVISO_BORME, FUENTE_BORME, TIPO_BORME, CITA_BORME, PROVINCIAS_BORME, provinciaBorme, consultaDenominacion, coincideDenominacion,
   documentosSumarioBorme, metadatosBorme, actosDocumentoBorme, entradasIndiceBorme, buscarBorme, textoBorme,
   // citas
-  extraerCitas, limpiarHint, estadoBaseNorma, verificarCita, verificarCitaMultifuente, verificarEscrito,
+  extraerCitas, extraerCitasTJUE, esCitaTJUE, limpiarHint, estadoBaseNorma, verificarCita, verificarCitaMultifuente, verificarEscrito,
   extraerCitasJurisprudencia,
   ApiError,
 };
