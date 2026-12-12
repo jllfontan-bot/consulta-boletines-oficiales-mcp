@@ -115,10 +115,12 @@ m.configurar({
   ok(tb.actualizacion_comprobada === false && tb.aviso_actualizacion, 'textoBloque lo marca');
   const an = await m.analisisNorma(ID).catch((e) => ({ error: e.message }));
   ok(an.error && /ENOTFOUND/.test(an.error), 'análisis nunca guardado y sin red: error, no un análisis vacío');
+  // Desde el 12/12/2026 «artículo 3 de la Ley 9/2049» da una sola fila (la de la norma sobraba): la norma sola va aparte.
   const esc = await m.verificarEscrito('Según el artículo 3 de la Ley 9/2049, procede.', { maximo: 5 });
   const delArt = esc.detalle.find((d) => d.articulo_titulo);
-  const soloNorma = esc.detalle.find((d) => !d.articulo_titulo);
-  ok(delArt.estado === 'TEXTO_SIN_COMPROBAR' && esc.resumen.sin_comprobar === 1 && esc.resumen.correctas === 1, 'en el escrito, la cita del artículo no cuenta como correcta');
+  ok(esc.detalle.length === 1 && delArt.estado === 'TEXTO_SIN_COMPROBAR' && esc.resumen.sin_comprobar === 1 && esc.resumen.correctas === 0, 'en el escrito, la cita del artículo no cuenta como correcta (y sale una sola fila)');
+  const esc2 = await m.verificarEscrito('Lo regula la Ley 9/2049.', { maximo: 5 });
+  const soloNorma = esc2.detalle[0];
   ok(soloNorma.estado === 'NORMA_VIGENTE' && soloNorma.actualizacion_comprobada === false && soloNorma.aviso_actualizacion, 'la de la norma sola lleva el aviso de ficha sin comprobar');
   const pedidas = peticiones.length;
   await m.fichaNorma(ID);

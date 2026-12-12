@@ -113,6 +113,32 @@ ${filaCoj(4, ['<p class="coj-normal">Propongo al Tribunal de Justicia que respon
 <p class="coj-note">(<span class="coj-note"><a id="t-2" href="#c-2">2</a></span>) Nota inventada que no debe salir.</p>
 </body></html>`;
 
+// Conclusiones con la plantilla reciente de HTML (C01PointAltN, títulos C21-C24, C04 como subtítulo, firma y notas).
+const CONCLUSIONES_HTML = `<HTML><BODY><p>Edición provisional</p>
+<P class="C36Centre">CONCLUSIONES DEL ABOGADO GENERAL</P>
+<P class="C36Centre">presentadas el 1 de marzo de 2049 (<A HREF="#Footnote1" NAME="Footref1">1</A>)</P>
+<P class="C38Centregrasgrandespacement">Asunto C&#8209;32/49</P>
+<P class="C37Centregras">Parte inventada</P>
+<P class="C02AlineaAltA"><br></P>
+<P class="C21Titrenumerote1">I. <B>Introducción</B></P>
+<P class="C01PointAltN"><A NAME="point1">1.</A> Primer apartado inventado<A HREF="#Footnote2" NAME="Footref2">2</A>.</P>
+<P class="C21Titrenumerote1">II. <B>Análisis</B></P>
+<P class="C22Titrenumerote2">A. <B>Primera cuestión</B></P>
+<P class="C01PointAltN"><A NAME="point2">2.</A> El artículo inventado dispone:</P>
+<P class="C09Marge0avecretrait">«Texto citado inventado.»</P>
+<P class="C04Titre1">a) <B>Subtítulo inventado</B></P>
+<P class="C01PointAltN"><A NAME="point3">3.</A> Apartado tres inventado.</P>
+<P class="C21Titrenumerote1">III. <B>Conclusión</B></P>
+<P class="C01PointAltN"><A NAME="point4">4.</A> Propongo al Tribunal de Justicia que responda:</P>
+<P class="C02AlineaAltA">«Respuesta inventada.»</P>
+<P class="C77SignaturesComposition">Nombre Inventado</P>
+<P class="C77Signatures">Firma</P>
+<HR>
+<P class="C40FootnoteLangue">1 Lengua original: inventada.</P>
+<HR>
+<P class="Cfootnotetext">2 Nota inventada que no debe salir.</P>
+</BODY></HTML>`;
+
 const SIN_CLASES_RARO = '<html><body><p>Texto sin ninguna estructura reconocible.</p><p>1 Esto no es un apartado.</p></body></html>';
 
 const curiaLarga = () => {
@@ -423,6 +449,14 @@ m.configurar({
   const sinPrefijo = m.estructuraJurisprudenciaTJUE(RECOPILACION_XHTML.replace(/class="coj-/g, 'class="'));
   ok(sinPrefijo && sinPrefijo.formato === 'recopilacion-xhtml' && sinPrefijo.apartados.length === 4, 'XHTML con las mismas clases sin el prefijo "coj-" (visto en una sentencia de 2015)');
 
+  console.log('\n10b) Conclusiones con la plantilla reciente de HTML');
+  const cc = m.estructuraJurisprudenciaTJUE(CONCLUSIONES_HTML);
+  ok(cc && cc.formato === 'curia-html' && cc.apartados.map((a) => a.numero).join() === '1,2,3,4' && cc.provisional === true && cc.fallo === null, 'C01PointAltN: se lee por apartados (provisional, sin fallo)');
+  ok(cc.apartados[0].texto === 'Primer apartado inventado.' && cc.apartados[1].texto === 'El artículo inventado dispone:\n«Texto citado inventado.»' && cc.apartados[3].texto === 'Propongo al Tribunal de Justicia que responda:\n«Respuesta inventada.»', 'texto de cada apartado, con sus citas; sin llamadas a notas');
+  ok(!JSON.stringify(cc).match(/Nota inventada|Lengua original|Nombre Inventado|Firma/), 'ni notas al pie ni firma');
+  ok(cc.indice.map((e) => `${e.nivel}:${e.titulo}`).join('|') === '1:I. Introducción|1:II. Análisis|2:A. Primera cuestión|3:a) Subtítulo inventado|1:III. Conclusión' && cc.apartados[2].seccion === 'a) Subtítulo inventado', 'títulos C21-C24 por nivel; un C04 cuelga del último título numerado');
+  ok(cc.encabezado[0] === 'CONCLUSIONES DEL ABOGADO GENERAL' && !cc.encabezado.includes('Parte inventada'), 'encabezado sin los nombres de las partes');
+
   console.log('\n12) Caché de la estructura');
   let antesRed = peticionesRed;
   const c2 = await m.textoJurisprudenciaTJUE('62049CJ0030', { apartados: [5] });
@@ -530,6 +564,25 @@ m.configurar({
   ok(m.FUENTE_TJUE !== m.FUENTE_UE && /no legislación/.test(m.TIPO_TJUE) && /Recopilación de la Jurisprudencia/.test(m.AVISO_TJUE) && /no es una norma/.test(m.AVISO_TJUE), 'fuente distinta de la normativa UE; "no legislación" y Recopilación en el aviso');
   ok(m.TJUE_MAX_APARTADOS === 10 && m.TJUE_MAX_CARACTERES === 12000 && m.TJUE_CACHE_DISCO === true && m.TJUE_TEXTO_ACTIVO === true, 'constantes de límites y de modo (decisiones 7 y 9)');
 
+  console.log('\n14b) Con tjueCacheDisco: false, nada del TJUE en disco (ni títulos, ni búsquedas, ni fichas)');
+  const limpio = fs.mkdtempSync(path.join(os.tmpdir(), 'tjue-sin-disco-'));
+  const recorrido = async () => {
+    await m.buscarJurisprudenciaTJUE({ texto_es: 'inventada' });
+    await m.fichaJurisprudenciaTJUE('C-1/49');
+    await m.fichaJurisprudenciaTJUE('ECLI:EU:C:2049:30');
+    await m.textoJurisprudenciaTJUE('C-30/49', { apartados: [1] });
+    await m.verificarJurisprudenciaTJUE({ referencia: 'C-10/49' });
+  };
+  m.configurar({ cacheDir: limpio, tjueCacheDisco: false, vaciarCacheMemoria: true });
+  const antesSD = peticionesRed;
+  await recorrido();
+  ok(peticionesRed > antesSD && fs.readdirSync(limpio).length === 0, 'buscar, ficha, texto y verificar: la carpeta de caché queda vacía');
+  m.configurar({ tjueCacheDisco: true, vaciarCacheMemoria: true });
+  await recorrido();
+  ok(fs.readdirSync(limpio).length > 3, 'por defecto (la extensión) las consultas y el texto sí van a disco');
+  m.configurar({ cacheDir, vaciarCacheMemoria: true });
+  fs.rmSync(limpio, { recursive: true, force: true });
+
   console.log('\n15) Citas del TJUE en un escrito (fase E)');
   const normas = m.extraerCitas('Conforme al art. 6.1 del Reglamento (UE) 2016/679, al art. 34 del Estatuto de los Trabajadores, a la Ley 30/1992 y al Reglamento (CE) n.º 44/2001.');
   ok(normas.length > 0 && !normas.some((c) => c.tipo === 'jurisprudencia_tjue'), 'no regresión: un escrito solo con normas no produce citas del TJUE ni cambia las de normas');
@@ -554,6 +607,42 @@ m.configurar({
   ok(vd.detalle[0].estado === 'DISCREPANCIA' && vd.detalle[0].campo === 'fecha' && vd.detalle[0].citado === '02/01/2049' && vd.detalle[0].en_cellar === '01/01/2049' && vd.resumen.discrepancias === 1, 'fecha citada distinta de la de CELLAR: DISCREPANCIA explícita');
   const vx = await m.verificarEscrito('Asunto C-30/49, ECLI:EU:C:2049:31.');
   ok(vx.citas_detectadas === 1 && vx.detalle[0].estado === 'DISCREPANCIA' && vx.detalle[0].campo === 'ecli', 'ECLI pegado a un asunto que no es el suyo: DISCREPANCIA de ECLI, nunca se da por buena')
+
+  console.log('\n16) Detección de citas: siglas, plurales, tramo propio, ECLI y repeticiones');
+  const D1 = 'de 1 de enero de 2049';
+  const D2 = 'de 2 de febrero de 2049';
+  const lee = (t) => m.extraerCitasTJUE(t).map((c) => [c.referencia, c.tipo_resolucion, c.fecha, c.ecli && c.ecli.slice(8)].filter(Boolean).join(' ')).join(' | ');
+  const caso = (texto, esperado, msg) => { const r = lee(texto); ok(r === esperado, `${msg} (${r})`); };
+  const S1 = 'sentencia 2049-01-01';
+  const S2 = 'sentencia 2049-02-02';
+  for (const sigla of ['STJUE', 'la STJCE', 'las SSTJUE', 'STGUE', 'las sentencias del Tribunal de Justicia', 'sentencia de la Gran Sala del Tribunal de Justicia']) caso(`${sigla} ${D1} (C-1/49)`, `C-1/49 ${S1}`, `«${sigla} de…»`);
+  caso(`ATJUE ${D1}, C-1/49`, 'C-1/49 auto 2049-01-01', 'ATJUE: auto');
+  caso(`Conclusiones del Abogado General Sr. Inventado presentadas el 20 de noviembre de 2048, asunto C-1/49`, 'C-1/49 conclusiones 2048-11-20', 'conclusiones con su fecha de presentación');
+  caso(`STJUE ${D1}, Alfa SA contra Beta, S.L., C-30/49`, `C-30/49 ${S1}`, 'nombre de las partes entre la fecha y el asunto');
+  caso(`Las sentencias del Tribunal de Justicia ${D1}, C-1/49, y ${D2}, C-2/49`, `C-1/49 ${S1} | C-2/49 ${S2}`, 'enumeración: cada una con su fecha');
+  caso(`Las SSTJUE ${D1}, C-1/49; y ${D2}, C-2/49`, `C-1/49 ${S1} | C-2/49 ${S2}`, 'enumeración con punto y coma');
+  caso(`La sentencia del Tribunal de Justicia ${D1}, C-1/49, y el auto ${D2}, C-2/49`, `C-1/49 ${S1} | C-2/49`, 'el auto no hereda la fecha de la sentencia (y ante la duda, sin datos)');
+  caso(`La STJUE ${D1} (C-1/49) y la dictada en C-30/49.`, `C-1/49 ${S1} | C-30/49`, 'la segunda no hereda la fecha de la primera');
+  caso(`La STJUE ${D1}, C-30/49, resulta aplicable al expediente C-12/49.`, `C-30/49 ${S1} | C-12/49`, 'un expediente propio en la misma frase no pasa por sentencia');
+  caso('La sentencia del TJUE resulta aplicable a nuestro expediente C-12/49.', 'C-12/49', 'ni aunque se nombre al TJUE');
+  caso('El Tribunal de Justicia examina los autos C-12/49.', 'C-12/49', '«los autos» no son un auto');
+  caso(`La sentencia del Juzgado ${D1} planteó ante el Tribunal de Justicia el asunto C-30/49.`, 'C-30/49', 'sentencia de otro órgano');
+  caso(`El asunto C-1/49, sentencia del Tribunal de Justicia ${D1}, C-2/49`, 'C-1/49 | C-2/49', 'cabecera entre dos números: de ninguno');
+  caso(`STJUE ${D1}, que anuló el auto del Tribunal General ${D2}, T-5/49`, 'T-5/49', 'dos resoluciones fechadas delante: no se elige');
+  caso(`La STJUE ${D1}. Nuestro expediente C-12/49.`, 'C-12/49', 'la frase anterior no cuenta');
+  caso('C-30/49, Alfa SA, ECLI:EU:C:2049:30', 'C-30/49 C:2049:30', 'ECLI tras el nombre de las partes');
+  caso('ECLI:EU:C:2049:30, asunto C-30/49', 'C-30/49 C:2049:30', 'ECLI delante de su asunto');
+  caso('C-30/49 y ECLI:EU:C:2049:31', 'C-30/49 | ECLI:EU:C:2049:31 C:2049:31', 'un ECLI que no acompaña al asunto es otra cita');
+  caso('Asunto C-30/49. Se vuelve sobre C-30/49 (ECLI:EU:C:2049:30).', 'C-30/49 C:2049:30', 'repetido: el ECLI de la segunda mención no se pierde');
+  caso(`Asunto C-30/49. Así la STJUE ${D1}, C-30/49.`, `C-30/49 ${S1}`, 'repetido: la segunda mención aporta tipo y fecha');
+  caso(`STJUE ${D1}, C-1/49. El auto del Tribunal de Justicia ${D2}, C-1/49.`, `C-1/49 ${S1} | C-1/49 auto 2049-02-02`, 'repetido con datos distintos: dos citas');
+  const dos = m.extraerCitasTJUE(`STJUE ${D1}, C-1/49. STJUE ${D2}, C-1/49.`);
+  ok(dos.length === 2 && new Set(dos.map((c) => c.cita)).size === 2, 'dos citas del mismo asunto llevan etiquetas distintas');
+  const antesF = consultas.length;
+  const antesP = peticiones.length;
+  await m.verificarEscrito(`Doña Persona Ficticia alega la STJUE ${D1}, Mercantil Secreta SL, C-30/49, contra Nombre Reservado.`);
+  const enviado = JSON.stringify([consultas.slice(antesF), peticiones.slice(antesP)]);
+  ok(!/Ficticia|Secreta|Reservado|alega/.test(decodeURIComponent(enviado)), 'ni la prosa ni los nombres del escrito llegan a una petición');
 
   fs.rmSync(cacheDir, { recursive: true, force: true });
   console.log(fallos === 0 ? '\n=== TODO CORRECTO ===' : `\n=== ${fallos} FALLOS ===`);

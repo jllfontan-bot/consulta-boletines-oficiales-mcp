@@ -2658,7 +2658,7 @@ function tribunalPedidoTJUE(v) {
 async function obrasTJUE(celexes) {
   const validos = [...new Set(celexes)].filter((c) => RE_CELEX_TJUE.test(c));
   if (!validos.length) return [];
-  const filas = await sparqlUE(
+  const filas = await sparqlTJUE(
     PREFIJO_CDM +
       `SELECT DISTINCT ?celex ?w ?ecli ?fecha ?dni ?lang ?titulo WHERE {
   VALUES ?celex { ${validos.map((c) => `"${c}"${XSD_STRING}`).join(' ')} }
@@ -2698,7 +2698,7 @@ function tituloContieneAsuntoTJUE(obra, p) {
 
 /** Reserva: el asunto no es el CELEX propio (acumulados) → índice de texto sobre el título (diseño 2.2.4). */
 async function obrasPorTituloAsuntoTJUE(p) {
-  const filas = await sparqlUE(
+  const filas = await sparqlTJUE(
     PREFIJO_CDM +
       `SELECT DISTINCT ?celex ?w ?ecli ?fecha ?lang ?titulo WHERE {
   ?eb cdm:expression_title ?titulo . ?titulo bif:contains '"${p.base}"' .
@@ -2762,7 +2762,7 @@ async function resolverReferenciaTJUE(referencia, { tipo } = {}) {
   const ecliRef = celexRef.replace(/\s+/g, '');
   const ecli = /^EU:/.test(ecliRef) ? 'ECLI:' + ecliRef : ecliRef;
   if (RE_ECLI_TJUE.test(ecli)) {
-    const filas = await sparqlUE(
+    const filas = await sparqlTJUE(
       PREFIJO_CDM +
         `SELECT DISTINCT ?celex ?fecha WHERE {
   ?w cdm:case-law_ecli "${ecli}"${XSD_STRING} ; cdm:resource_legal_id_celex ?celex ; cdm:work_date_document ?fecha .
@@ -2807,7 +2807,7 @@ async function etiquetasAutoridadTJUE(uris, idioma) {
   const validas = [...new Set(uris)].filter((u) => RE_AUTORIDAD_TJUE.test(u || ''));
   if (!validas.length) return {};
   try {
-    const filas = await sparqlUE(
+    const filas = await sparqlTJUE(
       `PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
 SELECT ?c ?lab WHERE { VALUES ?c { ${validas.map((u) => `<${u}>`).join(' ')} } ?c skos:prefLabel ?lab . FILTER(LANG(?lab) = "${idioma}") }`,
       FICHA_TTL_MS
@@ -2833,7 +2833,7 @@ async function fichaJurisprudenciaTJUE(referencia, idioma, tipo) {
   }
   const { obra } = r;
   const cx = partesCelexTJUE(obra.celex);
-  const filasMeta = await sparqlUE(
+  const filasMeta = await sparqlTJUE(
     PREFIJO_CDM +
       `SELECT ?ecli ?fecha ?formacion ?procjur ?tproc ?pais ?lenguaProc ?nacional ?erecueil (GROUP_CONCAT(DISTINCT ?materia; separator=" ") AS ?materias) WHERE {
   ?w cdm:resource_legal_id_celex "${obra.celex}"${XSD_STRING} . FILTER NOT EXISTS { ?w cdm:do_not_index ?x }
@@ -2847,7 +2847,7 @@ GROUP BY ?ecli ?fecha ?formacion ?procjur ?tproc ?pais ?lenguaProc ?nacional ?er
     FICHA_TTL_MS
   );
   const meta = filasMeta[0] || {};
-  const filasFormatos = await sparqlUE(
+  const filasFormatos = await sparqlTJUE(
     PREFIJO_CDM +
       `SELECT DISTINCT ?lang ?tipo WHERE { ?w cdm:resource_legal_id_celex "${obra.celex}"${XSD_STRING} . FILTER NOT EXISTS { ?w cdm:do_not_index ?x }
   ?e cdm:expression_belongs_to_work ?w ; cdm:expression_uses_language ?lang . FILTER(?lang IN (<${LENGUA_UE}SPA>, <${LENGUA_UE}ENG>))
@@ -2945,7 +2945,7 @@ async function buscarJurisprudenciaTJUE(p = {}) {
   const rama = ([lengua, ws]) =>
     `{ ?eb cdm:expression_title ?tb . ?tb bif:contains '${ws.map((w) => `"${w}"`).join(' AND ')}' .
     ?eb cdm:expression_uses_language <${LENGUA_UE}${IDIOMAS_UE[lengua].codigo}> ; cdm:expression_belongs_to_work ?w . BIND("${lengua}" AS ?por) }`;
-  const filas = await sparqlUE(
+  const filas = await sparqlTJUE(
     PREFIJO_CDM +
       `SELECT DISTINCT ?celex ?ecli ?fecha ?por ?titulo WHERE {
   ${ramas.map(rama).join('\n  UNION\n  ')}
@@ -3007,12 +3007,15 @@ async function buscarJurisprudenciaTJUE(p = {}) {
 /* --- Texto de las resoluciones (fase B): documento, extracción de apartados, límites y caché --- */
 
 let tjueCacheDisco = TJUE_CACHE_DISCO;
+/* Con tjueCacheDisco: false (la app de escritorio) tampoco van a disco las consultas SPARQL del TJUE: los títulos
+   llevan el nombre de las partes. Toda consulta del TJUE pasa por aquí, nunca por sparqlUE directamente. */
+const sparqlTJUE = (consulta, ttlMsDisco, opciones) => sparqlUE(consulta, tjueCacheDisco ? ttlMsDisco : 0, opciones);
 const RE_EXPRESION_CELLAR = /^https?:\/\/publications\.europa\.eu\/resource\/cellar\/[0-9a-f-]+\.\d+$/i;
 const NOTA_TEXTO_TJUE = 'Texto extraído y limpiado del documento de CELLAR (sin notas al pie ni formato). No es la versión auténtica.';
 
 /** Expresiones html/xhtml de una resolución en UNA lengua (la lengua va en la consulta, nunca en Accept-Language). */
 async function expresionesTJUE(celex, idioma) {
-  const filas = await sparqlUE(
+  const filas = await sparqlTJUE(
     PREFIJO_CDM +
       `SELECT DISTINCT ?e ?tipo WHERE { ?w cdm:resource_legal_id_celex "${celex}"${XSD_STRING} . FILTER NOT EXISTS { ?w cdm:do_not_index ?x }
   ?e cdm:expression_belongs_to_work ?w ; cdm:expression_uses_language <${LENGUA_UE}${IDIOMAS_UE[idioma].codigo}> .
@@ -3117,10 +3120,14 @@ function crearTitulosTJUE() {
   };
 }
 
-/** Formato A — HTML 4 de CURIA (clases C01…, C04-C06, C41/C30…, C77). Número del NAME="pointN" o, si no hay (2005), del texto. */
+const RE_APARTADO_CURIA_TJUE = /class\s*=\s*["']?C01Point(?:numerote)?AltN/i;
+
+/** Formato A — HTML 4 de CURIA (clases C01…, C04-C06, C41/C30…, C77). Número del NAME="pointN" o, si no hay (2005), del texto.
+    Las conclusiones recientes usan la misma plantilla con `C01PointAltN` y títulos `C21`-`C24Titrenumerote` (nivel 1-4);
+    en ellas, un `C04`-`C06` es un subtítulo del último título numerado. */
 function extraerCuriaHtml(html) {
   let cuerpo = cuerpoTJUE(html);
-  const primerC01 = cuerpo.search(/class\s*=\s*["']?C01PointnumeroteAltN/i);
+  const primerC01 = cuerpo.search(RE_APARTADO_CURIA_TJUE);
   const hr = primerC01 >= 0 ? cuerpo.slice(primerC01).search(/<hr\b/i) : -1;
   if (hr >= 0) cuerpo = cuerpo.slice(0, primerC01 + hr); // tras el <HR> solo hay notas al pie
   const t = crearTitulosTJUE();
@@ -3128,6 +3135,7 @@ function extraerCuriaHtml(html) {
   const apartados = [];
   let actual = null;
   let falloPs = null;
+  let nivelNumerado = 0;
   const re = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
   let m;
   while ((m = re.exec(cuerpo))) {
@@ -3135,7 +3143,9 @@ function extraerCuriaHtml(html) {
     if (/^C77/i.test(cls)) break;
     if (/^C42|Footnote/i.test(cls)) continue;
     const titulo = /^C0([456])Titre/i.exec(cls);
-    if (titulo) { t.titulo(Number(titulo[1]) - 3, textoFragmentoTJUE(m[2])); actual = null; continue; }
+    if (titulo) { t.titulo(nivelNumerado + Number(titulo[1]) - 3, textoFragmentoTJUE(m[2])); actual = null; continue; }
+    const numerado = /^C2[1-4]Titrenumerote([1-4])/i.exec(cls);
+    if (numerado) { nivelNumerado = Number(numerado[1]); t.titulo(nivelNumerado, textoFragmentoTJUE(m[2])); actual = null; continue; }
     if (/^C01Point/i.test(cls)) {
       const ancla = /name\s*=\s*["']?point(\d+)/i.exec(m[2]);
       let texto = textoFragmentoTJUE(m[2]);
@@ -3153,7 +3163,7 @@ function extraerCuriaHtml(html) {
     if (!texto) continue;
     if (falloPs) { falloPs.push(texto); continue; }
     if (actual) { actual.partes.push(texto); continue; }
-    if (!apartados.length && /^C(19|71)/i.test(cls)) encabezado.push(texto);
+    if (!apartados.length && /^C(19|36|38|71)/i.test(cls)) encabezado.push(texto);
   }
   return {
     formato: 'curia-html',
@@ -3279,7 +3289,7 @@ function extraerRecopilacionXhtml(html) {
 function estructuraJurisprudenciaTJUE(html) {
   const h = String(html || '');
   let est = null;
-  if (/class\s*=\s*["']?C01PointnumeroteAltN/i.test(h)) est = extraerCuriaHtml(h);
+  if (RE_APARTADO_CURIA_TJUE.test(h)) est = extraerCuriaHtml(h);
   else if (/class\s*=\s*["'](?:coj-)?count["'][^>]*\bid\s*=\s*["']point\d+/i.test(h)) est = extraerRecopilacionXhtml(h);
   else if (/<h2\b[^>]*>\s*(?:Motivaci[oó]n|Grounds)\b/i.test(h)) est = extraerEurlexAntiguo(h);
   return est && est.apartados.length ? est : null;
@@ -3852,58 +3862,164 @@ function extraerCitas(texto) {
     citas.push({ tipo: 'norma', cita: etiqueta, numero_oficial: etiqueta, contexto });
   }
   citas.push(...extraerCitasTJUE(texto));
-  return citas;
+  return sinNormaDeArticulo(citas);
+}
+
+/* «art. 6 del Reglamento (UE) 2016/679» lo detectaban dos patrones: el del artículo y el de la norma suelta (o
+   europea), y salían dos filas de la misma norma (decisión de José Luis, 12/12/2026: una sola). La fila del artículo
+   ya resuelve la norma y da su vigencia (derogada, anulada, agotada), así que la de la norma sobra. Solo se quita si la
+   norma citada es el principio del nombre que lleva el artículo: con una fecha u otro dato que el artículo no tiene,
+   o con otro rango («Ley 3/2018» frente a «Ley Orgánica 3/2018»), se queda. Las citas por fecha no se tocan. */
+function sinNormaDeArticulo(citas) {
+  const deArticulo = citas.filter((c) => c.tipo === 'articulo' && c.norma_texto).map((c) => sinGuiones(c.norma_texto));
+  if (!deArticulo.length) return citas;
+  return citas.filter((c) => !(c.tipo === 'norma' && !c.contexto && deArticulo.some((n) => n.startsWith(sinGuiones(c.cita)))));
 }
 
 /* Citas del TJUE (fase E): asunto «C-29/25» / «T-145/24» (con o sin «asunto», con sufijo P, RENV…) y ECLI:EU:C|T:…
-   Solo se detectan; la verificación va a CELLAR (verificarJurisprudenciaTJUE). Tipo y fecha solo se toman de la misma
-   oración y si ahí se nombra al Tribunal de Justicia/General (una «sentencia recurrida» no es la del asunto). El ECLI
-   cercano (<= 40 caracteres, sin «;» entre ambos) se une al asunto; si va suelto, es otra cita. */
-const RE_ASUNTO_EN_TEXTO = /(?<![A-Za-z0-9])([CT])\s*[-\u2010-\u2015\u2212]\s*(\d{1,4})\s*\/\s*(\d{2})(?:\s+(P|RENV|REV|INT|DEP|OP|AJ|R|PPU))?(?![\d/])/g;
+   Solo se detectan; la verificación va a CELLAR (verificarJurisprudenciaTJUE). A la red solo van asunto, ECLI, tipo y
+   fecha, nunca la prosa. Ante la duda no se toma ningún dato: mejor «existe» sin comparar que un «coincide» o un
+   «no coincide» falso.
+   - Tipo y fecha salen de una cabecera («sentencia…», «STJUE de…», «auto…», «conclusiones…») escrita ANTES del número
+     y unida a él: entre ambos solo caben «asunto», «dictada en…» y el nombre de las partes. Nunca de otra resolución.
+   - Un ECLI solo se une al asunto al que acompaña; si va suelto, es otra cita.
+   - Las menciones repetidas de un asunto se funden si no chocan; si no, son citas distintas. */
+const RE_ASUNTO_EN_TEXTO = /(?<![A-Za-z0-9])([CT])\s*[-‐-―−]\s*(\d{1,4})\s*\/\s*(\d{2})(?:\s+(P|RENV|REV|INT|DEP|OP|AJ|R|PPU))?(?![\d/])/g;
 const RE_ECLI_EN_TEXTO = /(?<![A-Za-z0-9])ECLI\s*:\s*EU\s*:\s*([CT])\s*:\s*(\d{4})\s*:\s*(\d{1,5})(?![\d])/gi;
+const RE_ECLI_SUELTO_TJUE = /(?:ECLI\s*:\s*)?EU\s*:\s*[CT]\s*:\s*\d{4}\s*:\s*\d{1,5}/gi;
+const RE_CABECERA_TJUE = /(?<![\p{L}\d])(sentencias?|autos?|conclusiones|S{1,2}TJ(?:UE|CE)|A{1,2}TJ(?:UE|CE)|S{1,2}TGUE|A{1,2}TGUE)(?![\p{L}\d])/giu;
+// Fin de frase: punto seguido de mayúscula (no tras «núm.», «S.A.»…) o línea en blanco.
+const RE_FIN_FRASE_TJUE = /(?<!\b(?:núm|num|as|n|art|Sr|Sra|S\.A|S\.L))\.\s+(?=[\p{Lu}¿«"(])|\n\s*\n/gu;
+const FECHA_TJUE = '(\\d{1,2})\\s+de\\s+([a-záéíóúñ]+)\\s+de\\s+(\\d{4})';
+const TRIBUNAL_TJUE = '(?:TJUE|TJCE|TGUE|TG|Tribunal\\s+de\\s+Justicia(?:\\s+de\\s+(?:la\\s+Uni[óo]n\\s+Europea|las\\s+Comunidades\\s+Europeas|la\\s+UE))?|Tribunal\\s+General(?:\\s+de\\s+(?:la\\s+Uni[óo]n\\s+Europea|la\\s+UE))?)';
+const SALA_TJUE = '(?:Gran\\s+Sala|Sala\\s+\\p{L}+|Pleno)';
+// Lo que puede seguir a la palabra que encabeza: tribunal, Abogado General, sala y fecha (grupos: tribunal, d, mes, año, tribunal).
+const RE_COLA_CABECERA_TJUE = new RegExp(
+  '^\\.?' +
+    `(?:\\s+de\\s+(?:la\\s+)?${SALA_TJUE})?` +
+    `(\\s+(?:del\\s+|de\\s+el\\s+)?${TRIBUNAL_TJUE})?` +
+    '(?:\\s+del?\\s+(?:el\\s+|la\\s+)?Abogad[oa]\\s+General(?:\\s+(?:Sra?\\.\\s+)?(?:(?!presentad)[^,;.()\\d\\s]+\\s*){1,6})?)?' +
+    `(?:\\s*\\((?:${SALA_TJUE})\\)|,?\\s+(?:de\\s+)?${SALA_TJUE})?` +
+    '(?:\\s+«?\\p{Lu}[^,;.()\\d]{0,40}»?,)?' +
+    `(?:,?\\s*(?:(?:presentadas|dictad[oa]s?)\\s+(?:el|con\\s+fecha)|de\\s+fecha|de|del)?\\s*${FECHA_TJUE}(\\s+del\\s+${TRIBUNAL_TJUE})?)?`,
+  'u'
+);
+// La cabecera es de otro órgano o de otra resolución («del Juzgado», «de la Audiencia», «recurrida»): no vale.
+const RE_OTRO_ORGANO_TJUE = new RegExp(
+  `^(?:\\s+de\\s+la\\s+${SALA_TJUE})?\\s+(?:del|de\\s+la|de\\s+los|de\\s+el)\\s+(?!TJ|TG|Tribunal\\s+(?:de\\s+Justicia|General)\\b|Abogad|Gran\\s+Sala)\\p{Lu}|^\\s+(?:recurrid|apelad|impugnad|de\\s+instancia)`,
+  'u'
+);
+const PALABRA_NOMBRE_TJUE = '\\p{Lu}[\\p{L}\\d.&\'’/-]*»?';
+const NOMBRE_PARTES_TJUE = `(?:«?${PALABRA_NOMBRE_TJUE}(?:[\\s,]+(?:«?${PALABRA_NOMBRE_TJUE}|y|e|de|del|la|las|los|el|contra|frente|a|v|c\\.|otros)){0,18}\\s*[,(]?\\s*\\(?\\s*)?`;
+const ASUNTO_DELANTE_TJUE = '(?:[Aa]suntos?\\s+(?:acumulados\\s+)?(?:(?:núm\\.|n\\.º|número)\\s*)?)?';
+// Lo único que puede ir entre la cabecera y el número de asunto.
+const RE_HUECO_TJUE = new RegExp(
+  `^[\\s,:(\\[–—-]*(?:(?:dictad|recaíd)[ao]s?\\s+)?(?:en\\s+(?:el\\s+|los\\s+)?)?${ASUNTO_DELANTE_TJUE}${NOMBRE_PARTES_TJUE}${ASUNTO_DELANTE_TJUE}$`,
+  'u'
+);
+// «…sentencias de D, C-1/49, y de D2, C-2/49»: la segunda hereda el tipo, con su propia fecha.
+const RE_CONTINUACION_TJUE = new RegExp(`^[\\s,)\\]]*(?:(?:y|e)\\s+)?(?:(la|las|el|los)\\s+)?de\\s+(?:fecha\\s+)?${FECHA_TJUE}`, 'u');
+const ARTICULOS_TIPO_TJUE = { sentencia: ['la', 'las'], auto: ['el', 'los'], conclusiones: ['las'] };
+const RE_ECLI_DETRAS_TJUE = new RegExp(`^\\s*(?:[,(\\[–—-]\\s*(?:${NOMBRE_PARTES_TJUE})?)?[,(\\[]?\\s*$`, 'u');
+const RE_ECLI_DELANTE_TJUE = /^\s*[,(\[–—-]?\s*(?:(?:en\s+el\s+)?asunto\s+)?$/;
+const RE_NOMBRA_TRIBUNAL_TJUE = /Tribunal\s+(?:de\s+Justicia|General)|\bTJUE\b|\bTG\b|Uni[óo]n\s+Europea|Abogad[oa]\s+General|\b(?:SS?TJ(?:UE|CE)|AA?TJ(?:UE|CE)|SS?TGUE|AA?TGUE)\b/;
+
+function fechaTJUE(dia, mes, anio) {
+  const n = dia && MESES_ES[norm(mes)];
+  return n ? `${anio}-${String(n).padStart(2, '0')}-${String(dia).padStart(2, '0')}` : null;
+}
+
+const trasUltimaFrase = (t) => t.split(RE_FIN_FRASE_TJUE).pop();
+
+/** Cabecera (tipo y fecha) unida al número: se busca en el texto que lo precede desde la mención anterior. */
+function cabeceraTJUE(tramo, anterior) {
+  const zona = trasUltimaFrase(tramo);
+  const trozo = zona.slice(zona.lastIndexOf(';') + 1).replace(RE_ECLI_SUELTO_TJUE, '');
+
+  // Continuación de una enumeración.
+  const c = anterior && anterior.tipo && RE_CONTINUACION_TJUE.exec(trozo);
+  if (c && (c[1] ? ARTICULOS_TIPO_TJUE[anterior.tipo].includes(c[1]) : anterior.plural) && RE_HUECO_TJUE.test(trozo.slice(c[0].length))) {
+    return { tipo: anterior.tipo, fecha: fechaTJUE(c[2], c[3], c[4]), plural: anterior.plural };
+  }
+
+  const palabras = [...trozo.matchAll(RE_CABECERA_TJUE)];
+  if (!palabras.length) return null;
+  const leidas = palabras.map((p) => {
+    const despues = trozo.slice(p.index + p[0].length);
+    const cola = RE_COLA_CABECERA_TJUE.exec(despues);
+    return { p, despues, cola, fecha: cola && fechaTJUE(cola[2], cola[3], cola[4]) };
+  });
+  // Dos resoluciones fechadas delante del mismo número: no se sabe de cuál es.
+  if (leidas.filter((x) => x.fecha).length > 1) return null;
+  const { p, despues, cola, fecha } = leidas[leidas.length - 1];
+  if (RE_OTRO_ORGANO_TJUE.test(despues)) return null;
+  if (!RE_HUECO_TJUE.test(despues.slice(cola ? cola[0].length : 0))) return null;
+  const w = norm(p[1]);
+  const sigla = /tj(?:ue|ce)$|tgue$/.test(w);
+  const tipo = w.startsWith('conclusion') ? 'conclusiones' : /^(sentencia|s{1,2}t)/.test(w) ? 'sentencia' : 'auto';
+  const plural = w === 'conclusiones' ? false : /^(sentencias|autos|sst|aat)/.test(w);
+  const tribunal = Boolean(cola && (cola[1] || cola[5]));
+  // «los autos» a secas son las actuaciones, no una resolución.
+  if ((w === 'autos' || w === 'sentencias') && !tribunal && !fecha) return null;
+  // Sin el Tribunal de Justicia o el General nombrado en la frase, puede ser de cualquier órgano.
+  if (!sigla && !tribunal && !RE_NOMBRA_TRIBUNAL_TJUE.test(zona.slice(zona.lastIndexOf(';') + 1))) return null;
+  // «C-1/49, sentencia de…, C-2/49»: la cabecera pegada a una mención sin fecha puede ser de esta.
+  if (anterior && !anterior.fecha && /^[\s,)\]]*[(–—-]?\s*$/.test(trozo.slice(0, p.index)) && zona === tramo && !zona.includes(';')) return null;
+  return { tipo, fecha, plural };
+}
+
+/** ¿Los datos de dos menciones del mismo asunto se pueden juntar sin riesgo de inventar una discrepancia? */
+function fundiblesTJUE(a, b) {
+  const vacia = (x) => !x.tipo_resolucion && !x.ecli;
+  if (vacia(a) || vacia(b)) return true;
+  if (['tipo_resolucion', 'fecha', 'ecli'].some((k) => a[k] && b[k] && a[k] !== b[k])) return false;
+  return (a.tipo_resolucion && a.tipo_resolucion === b.tipo_resolucion) || (a.ecli && a.ecli === b.ecli);
+}
 
 function extraerCitasTJUE(texto) {
   const t = String(texto || '');
-  const out = [];
-  const vistos = new Set();
-  const eclis = [];
-  let m;
-  RE_ECLI_EN_TEXTO.lastIndex = 0;
-  while ((m = RE_ECLI_EN_TEXTO.exec(t))) {
-    eclis.push({ ini: m.index, fin: m.index + m[0].length, ecli: `ECLI:EU:${m[1].toUpperCase()}:${m[2]}:${m[3]}`, usado: false });
+  const eclis = [...t.matchAll(RE_ECLI_EN_TEXTO)].map((m) => (
+    { ini: m.index, fin: m.index + m[0].length, ecli: `ECLI:EU:${m[1].toUpperCase()}:${m[2]}:${m[3]}`, usado: false }));
+  const menciones = [...t.matchAll(RE_ASUNTO_EN_TEXTO)].map((m) => (
+    { ini: m.index, fin: m.index + m[0].length, asunto: `${m[1]}-${Number(m[2])}/${m[3]}${m[4] ? ' ' + m[4].toUpperCase() : ''}` }));
+
+  // ECLI: primero el que va detrás de un asunto; después, el que va delante de uno que no tiene.
+  const unir = (mencion, ecli) => { if (ecli) { ecli.usado = true; mencion.ecli = ecli; } };
+  for (const a of menciones) {
+    unir(a, eclis.find((e) => !e.usado && e.ini >= a.fin && e.ini - a.fin <= 80 && RE_ECLI_DETRAS_TJUE.test(t.slice(a.fin, e.ini))));
   }
-  RE_ASUNTO_EN_TEXTO.lastIndex = 0;
-  while ((m = RE_ASUNTO_EN_TEXTO.exec(t))) {
-    const asunto = `${m[1]}-${Number(m[2])}/${m[3]}${m[4] ? ' ' + m[4].toUpperCase() : ''}`;
-    const clave = `J|${asunto}`;
-    // Contexto de la oración, hasta 220 caracteres antes del asunto.
-    let previo = t.slice(Math.max(0, m.index - 220), m.index);
-    previo = previo.slice(Math.max(previo.lastIndexOf('. '), previo.lastIndexOf('; ')) + 1);
-    const c = { tipo: 'jurisprudencia_tjue', cita: asunto, referencia: asunto };
-    if (/Tribunal\s+(?:de\s+Justicia|General)|\bTJUE\b|\bTG\b|Uni[óo]n\s+Europea/i.test(previo)) {
-      const mt = [...previo.matchAll(/\b(sentencia|STJUE|auto|ATJUE|conclusiones)\b/gi)].pop();
-      if (mt) {
-        const w = norm(mt[1]);
-        c.tipo_resolucion = w === 'sentencia' || w === 'stjue' ? 'sentencia' : w === 'auto' || w === 'atjue' ? 'auto' : 'conclusiones';
-        const fs = [...previo.slice(mt.index).matchAll(/\b(\d{1,2})\s+de\s+([a-záéíóúñ]+)\s+de\s+(\d{4})\b/gi)].pop();
-        const mes = fs && MESES_ES[norm(fs[2])];
-        if (mes) c.fecha = `${fs[3]}-${String(mes).padStart(2, '0')}-${String(fs[1]).padStart(2, '0')}`;
-      }
-    }
-    const fin = m.index + m[0].length;
-    const e = eclis.find((x) => {
-      if (x.usado) return false;
-      const [a, b] = x.fin <= m.index ? [x.fin, m.index] : x.ini >= fin ? [fin, x.ini] : [0, -1];
-      return b >= a && b - a <= 40 && !t.slice(a, b).includes(';');
-    });
-    if (e) { e.usado = true; c.ecli = e.ecli; c.cita += ` (${e.ecli})`; }
-    if (vistos.has(clave)) continue;
-    vistos.add(clave);
-    out.push(c);
+  for (const a of menciones) {
+    if (!a.ecli) unir(a, eclis.find((e) => !e.usado && e.fin <= a.ini && a.ini - e.fin <= 30 && RE_ECLI_DELANTE_TJUE.test(t.slice(e.fin, a.ini))));
   }
+
+  const citas = [];
+  let anterior = null;
+  let desde = 0;
+  for (const a of menciones) {
+    const cab = cabeceraTJUE(t.slice(Math.max(desde, a.ini - 300), a.ini), anterior);
+    anterior = { tipo: cab && cab.tipo, fecha: cab && cab.fecha, plural: cab && cab.plural };
+    desde = a.ecli && a.ecli.ini >= a.fin ? a.ecli.fin : a.fin;
+    const dato = { asunto: a.asunto };
+    if (cab) dato.tipo_resolucion = cab.tipo;
+    if (cab && cab.fecha) dato.fecha = cab.fecha;
+    if (a.ecli) dato.ecli = a.ecli.ecli;
+    const igual = citas.find((c) => c.asunto === dato.asunto && fundiblesTJUE(c, dato));
+    if (igual) Object.assign(igual, { ...dato, ...igual });
+    else citas.push(dato);
+  }
+
+  const etiquetas = new Set();
+  const out = citas.map(({ asunto, ...datos }) => {
+    let cita = datos.ecli ? `${asunto} (${datos.ecli})` : asunto;
+    // Dos citas distintas del mismo asunto se distinguen por sus datos.
+    if (etiquetas.has(cita)) cita += ` [${[datos.tipo_resolucion, datos.fecha && datos.fecha.split('-').reverse().join('/')].filter(Boolean).join(' de ')}]`;
+    etiquetas.add(cita);
+    return { tipo: 'jurisprudencia_tjue', cita, referencia: asunto, ...datos };
+  });
+  const vistos = new Set(out.map((c) => c.ecli).filter(Boolean));
   for (const e of eclis) {
-    if (e.usado || vistos.has(`E|${e.ecli}`)) continue;
-    vistos.add(`E|${e.ecli}`);
+    if (e.usado || vistos.has(e.ecli)) continue;
+    vistos.add(e.ecli);
     out.push({ tipo: 'jurisprudencia_tjue', cita: e.ecli, referencia: e.ecli, ecli: e.ecli });
   }
   return out;

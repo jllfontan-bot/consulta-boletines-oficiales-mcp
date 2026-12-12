@@ -246,7 +246,14 @@ m.configurar({
   ok(citas.some((x) => x.tipo === 'articulo' && x.articulo === '6.1' && x.norma_texto === 'Reglamento UE 2016/679'), 'detecta "art. 6.1 del Reglamento (UE) 2016/679" (paréntesis normalizados)');
   ok(citas.some((x) => x.articulo === '17' && x.norma_texto === 'RGPD'), 'detecta "artículo 17 RGPD"');
   ok(citas.some((x) => x.articulo === '7' && x.norma_texto === 'Reglamento CE 44/2001'), 'detecta "Reglamento (CE) n.º 44/2001" sin cortarse en "n.º"');
-  ok(citas.some((x) => x.tipo === 'norma' && x.cita === 'Reglamento UE 2016/679'), 'y la norma europea suelta');
+  // Decisión de José Luis (12/12/2026): la norma de un artículo no da otra fila; la fila del artículo ya da su vigencia.
+  ok(!citas.some((x) => x.tipo === 'norma'), 'la norma de cada artículo no sale otra vez como norma suelta');
+  const sueltaAparte = m.extraerCitas('Conforme al art. 6 del Reglamento (UE) 2016/679. El Reglamento (UE) 2016/680 no se aplica.');
+  ok(sueltaAparte.length === 2 && sueltaAparte.some((x) => x.tipo === 'norma' && x.cita === 'Reglamento UE 2016/680'), 'otra norma europea suelta sí sale');
+  const conRango = m.extraerCitas('Según el art. 5 de la Ley Orgánica 3/2018 y la Ley 3/2018.');
+  ok(conRango.some((x) => x.tipo === 'norma' && x.cita === 'Ley 3/2018'), 'una ley con el mismo número y otro rango sigue saliendo');
+  const conFecha = m.extraerCitas('El art. 1 de la Ley 39/2015 y la Ley 39/2015, de 1 de octubre.');
+  ok(conFecha.some((x) => x.tipo === 'norma' && /de 1 de octubre/.test(x.cita)), 'la norma suelta con una fecha que el artículo no lleva se queda (se comprueba la fecha)');
   const v = await m.verificarCitaMultifuente('RGPD', '1');
   ok(v.fuente === m.FUENTE_UE && v.estado === 'OK', 'boe_verificar_cita manda las citas europeas a CELLAR, no al BOE');
   ok(m.FUENTE_UE !== 'BOE · legislación consolidada' && /2011\/833\/UE/.test(m.AVISO_UE) && /CC BY 4\.0/.test(m.AVISO_UE) && /216\/2013/.test(m.AVISO_UE), 'fuente y aviso propios: licencia, CC BY 4.0 y autenticidad del DOUE');
