@@ -166,6 +166,29 @@ const titulosPedidos = () => peticiones.map((p) => /titulo:\\"(.*?)\\"/.exec(p.r
   e = await euskadi('Orden de 4 de mayo de 2049, sobre museos', dos);
   ok(e.norma_id === '2049/5/1', 'con una palabra en común que solo tiene una: resuelta');
 
+  console.log('\n9) «el artículo 1 y al artículo 3 del …»: cada artículo, con la norma del que la nombra (12/12/2026)');
+  const arts = (t) => m.extraerCitas(t).filter((c) => c.tipo === 'articulo').map((c) => c.cita);
+  const igual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  let rr = arts('conforme al artículo 1 y al artículo 3 del Reglamento (UE) 2016/679');
+  ok(igual(rr, ['art. 1 Reglamento UE 2016/679', 'art. 3 Reglamento UE 2016/679']), 'UE, «y al artículo»: ' + JSON.stringify(rr));
+  rr = arts('el art. 1 y el art. 3 de la Ley 1/2000, de 7 de enero');
+  ok(igual(rr, ['art. 1 Ley 1/2000, de 7 de enero', 'art. 3 Ley 1/2000, de 7 de enero']), 'BOE, «y el art.»: ' + JSON.stringify(rr));
+  rr = arts('el artículo 1 y el 3 del Estatuto de los Trabajadores');
+  ok(igual(rr, ['art. 1 Estatuto de los Trabajadores', 'art. 3 Estatuto de los Trabajadores']), '«y el 3 del…»: ' + JSON.stringify(rr));
+  rr = arts('los artículos 1, 2 y 3 del Código Civil');
+  ok(igual(rr, ['art. 1 Código Civil', 'art. 2 Código Civil', 'art. 3 Código Civil']), 'enumeración: ' + JSON.stringify(rr));
+  rr = arts('el art. 1 y al art. 2 y al art. 3 del Código Civil');
+  ok(igual(rr, ['art. 1 Código Civil', 'art. 2 Código Civil', 'art. 3 Código Civil']), 'cadena de tres: ' + JSON.stringify(rr));
+  rr = arts('el art. 1 de la LOPDGDD y al artículo 3 del Reglamento (UE) 2016/679');
+  ok(igual(rr, ['art. 1 LOPDGDD', 'art. 3 Reglamento UE 2016/679']), 'normas distintas, cada una la suya: ' + JSON.stringify(rr));
+  rr = arts('el artículo 5 y el 10% del Código Civil');
+  ok(igual(rr, ['art. 5']), 'una cantidad no es artículo ni norma: ' + JSON.stringify(rr));
+  rr = arts('el artículo 5 y el 3 de enero del Código Civil');
+  ok(!rr.some((c) => /^art\. 3\b/.test(c)), 'una fecha no es artículo: ' + JSON.stringify(rr));
+  // Fuga: lo que sigue a la cita no entra en norma_texto.
+  const nt = m.extraerCitas('el artículo 1 y al artículo 3 del Reglamento (UE) 2016/679 establece que el responsable').filter((c) => c.tipo === 'articulo').map((c) => c.norma_texto);
+  ok(nt.every((x) => x === 'Reglamento UE 2016/679'), 'solo la cita recortada: ' + JSON.stringify(nt));
+
   console.log(fallos === 0 ? '\n=== TODO CORRECTO ===' : `\n=== ${fallos} FALLOS ===`);
   process.exit(fallos ? 1 : 0);
 })();

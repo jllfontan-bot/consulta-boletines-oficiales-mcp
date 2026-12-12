@@ -3640,7 +3640,13 @@ const RE_ARTICULO = new RegExp(
 );
 
 // Enumeraciones encadenadas: "arts. 9, 10 y 11 del ET"
-const RE_ENUM = new RegExp(`^\\s*(?:,|;)?\\s*(?:y|e)?\\s*(\\d+${ORDINAL}(?:\\.\\d+)*)\\s*`, 'i');
+// "y el 3 del…", "y al 3": el determinante solo vale ante un número que no sea una cantidad ("el 10 %", "el 5 de enero").
+const RE_ENUM = new RegExp(
+  `^\\s*(?:,|;)?\\s*(?:(?:y|e)\\s+(?:(?:el|al)\\s+(?!\\d+(?:[.,]\\d+)?\\s*(?:%|por\\s+ciento|euros?|d[ií]as?|meses|a[ñn]os|horas|de\\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|sep?tiembre|octubre|noviembre|diciembre)\\b)))?|(?:y|e)?\\s*)(\\d+${ORDINAL}(?:\\.\\d+)*)\\s*`,
+  'i'
+);
+// "el artículo 1 y al artículo 3 del Reglamento…": el 1 comparte la norma del siguiente artículo, que es el que la nombra.
+const RE_ENLACE_OTRO_ARTICULO = /^\s*(?:,\s*)?(?:y|e)\s+(?:(?:a|de)\s+)?(?:el|al|del|la|los|las)?\s*(?:art[íi]culos?|arts?\b)/i;
 
 const RE_NORMA_SUELTA =
   /\b(Ley\s+Org[áa]nica|Real\s+Decreto[-\s]?ley|Real\s+Decreto\s+Legislativo|Real\s+Decreto|Ley)\s+(\d+\/\d{4})/gi;
@@ -3724,6 +3730,7 @@ function limpiarHint(s) {
     const i = h.search(c);
     if (i > 0) h = h.slice(0, i);
   }
+  if (/^(?:y|e)\b/i.test(h.trim())) return ''; // un conector hacia otra referencia no es nombre de norma
   return h
     .replace(/^\s*(?:de\s+l[ao]s?|del|de|,)\s+/i, '')
     .replace(/\s+\b(?:arts?|y|e|o)\s*$/i, '')
@@ -3792,6 +3799,7 @@ function extraerCitas(texto) {
   let m;
 
   RE_ARTICULO.lastIndex = 0;
+  const grupos = [];
   while ((m = RE_ARTICULO.exec(texto))) {
     const numeros = [m[1].replace(/\s+/g, ' ').trim()];
     let resto = m[2] || '';
@@ -3802,13 +3810,23 @@ function extraerCitas(texto) {
       numeros.push(mm[1].replace(/\s+/g, ' ').trim());
       resto = resto.slice(mm[0].length);
     }
+    // Si lo siguiente es "y (al) artículo N", este grupo no nombra norma: usa la del siguiente.
+    const hereda = RE_ENLACE_OTRO_ARTICULO.test(resto);
     // La norma es solo su nombre (si se cita por fecha, hasta la fecha); el resto
     // queda como contexto local.
-    const completo = limpiarHint(resto);
+    const completo = hereda ? '' : limpiarHint(resto);
     const porFecha = RE_HINT_POR_FECHA.exec(completo);
     const hint = porFecha ? porFecha[1] : nombreDeNorma(completo);
     const contexto = hint === completo ? undefined : completo;
-
+    grupos.push({ numeros, hereda, hint, contexto, porFecha });
+  }
+  // De derecha a izquierda, para encadenar "art. 1 y al art. 2 y al art. 3 del X".
+  for (let k = grupos.length - 2; k >= 0; k--) {
+    if (grupos[k].hereda && grupos[k + 1].hint) {
+      Object.assign(grupos[k], { hint: grupos[k + 1].hint, contexto: grupos[k + 1].contexto, porFecha: grupos[k + 1].porFecha });
+    }
+  }
+  for (const { numeros, hint, contexto, porFecha } of grupos) {
     for (const articulo of numeros) {
       // Si lo recortado lleva fecha o número, puede ser otra norma: no se agrupa.
       const clave = `A|${norm(articulo)}|${norm(contexto && (porFecha || /\d/.test(contexto)) ? contexto : hint)}`;
