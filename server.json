@@ -3,12 +3,12 @@
   "name": "io.github.jllfontan-bot/consulta-boletines-oficiales",
   "title": "Consulta Boletines Oficiales - Legislación consolidada",
   "description": "Legislación consolidada, BORME, BOPV, normativa de la UE y sentencias del TC y del TJUE, verificadas",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/jllfontan-bot/consulta-boletines-oficiales-mcp/releases/download/v1.8.1/consulta-boletines-oficiales-v1.8.1.mcpb",
-      "fileSha256": "2c41776aa31e387eaf32b05596c3cb626cfa436b064ce01f249371366bc4a087",
+      "identifier": "https://github.com/jllfontan-bot/consulta-boletines-oficiales-mcp/releases/download/v1.8.2/consulta-boletines-oficiales-v1.8.2.mcpb",
+      "fileSha256": "420f602e0fd6d75c31609e11ec3423a6e4e81ff0d82fef9d6de4985687c71329",
       "transport": {
         "type": "stdio"
       }

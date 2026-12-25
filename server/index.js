@@ -32,7 +32,7 @@ const {
   buscarNormasUE, fichaNormaUE, textoArticuloUE, verificarCitaUE,
   buscarJurisprudenciaTJUE, fichaJurisprudenciaTJUE, textoJurisprudenciaTJUE, verificarJurisprudenciaTJUE,
   analisisNorma, buscarBorme, buscarNormas, buscarNormativaEuskadi, buscarSentenciasTC, estadoBaseNorma,
-  fichaNorma, indiceNorma, indiceNormaDetalle, localizarBloque, resolverNorma, textoBloque, textoBorme, textoNormativaEuskadi, textoSentenciaTC,
+  fichaNorma, indiceNorma, indiceNormaDetalle, localizarBloque, resolverNorma, textoBloque, textoBorme, textoNormativaEuskadi, sentenciaTC,
   verificarCitaEuskadi, verificarCitaMultifuente, verificarEscrito,
 } = N;
 
@@ -206,7 +206,7 @@ function textoAmbitoFallback(conFormulario = true) {
 /* pregunta en texto. Ninguna vía sustituye a la respuesta explícita.    */
 /* ------------------------------------------------------------------ */
 
-const VERSION = '1.8.1'; // debe coincidir con manifest.json (lo comprueba test/protocolo.js)
+const VERSION = '1.8.2'; // debe coincidir con manifest.json (lo comprueba test/protocolo.js)
 
 const RESOURCE_CENDOJ_URI = 'ui://boe-consolidada/cendoj-permiso.html';
 
@@ -644,7 +644,7 @@ const TOOLS = [
     name: 'boe_texto_articulo',
     annotations: { title: 'Texto vigente de un artículo', readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     description:
-      'Texto literal de un artículo o bloque de una norma consolidada, en la versión vigente hoy. Acepta el identificador del bloque (p. ej. "a22") o el título del artículo (p. ej. "Artículo 22" o "22"). Es la única forma admisible de citar el contenido de un precepto.' + DESCRIPCION_COMO_CITAR,
+      'Texto literal de un artículo o bloque de una norma consolidada, en la versión vigente hoy. Acepta el identificador del bloque (p. ej. "a22") o el título del artículo (p. ej. "Artículo 22" o "22"). Es la única forma admisible de citar el contenido de un precepto. Admite el apartado o la letra ("52 c)", "14.2"): devuelve el artículo entero. Mira y di al usuario: "sin_contenido" (suprimido, derogado o anulado: no lo des por vigente), "aun_no_vigente", "norma_derogada", "norma_anulada", "norma_vigencia_agotada", coincidencia "aproximada" (puede no ser el artículo pedido), "aviso_apartado" (el apartado o la letra pedidos no se han localizado o no se pueden comprobar), "aviso_articulo" (número repetido en la norma), "aviso_rango" (solo se ha leído el primer artículo) y "aviso_actualizacion".' + DESCRIPCION_COMO_CITAR,
     inputSchema: {
       type: 'object',
       properties: {
@@ -680,7 +680,7 @@ const TOOLS = [
     name: 'boe_verificar_cita',
     annotations: { title: 'Verificar una cita legal', readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     description:
-      'Verifica una cita legal concreta: comprueba que la norma existe, que está vigente y que el artículo citado existe, y devuelve su texto actual. Prueba primero contra el BOE y, si no la resuelve y la cita incluye la fecha de la disposición (p. ej. "Orden de 4 de mayo de 2009"), también contra el BOPV (Open Data Euskadi) — el campo "fuente" del resultado dice cuál la resolvió. Estados posibles: OK, NORMA_DEROGADA, ARTICULO_NO_ENCONTRADO, NO_RESUELTA, AMBIGUA (varias normas posibles o ninguna segura: devuelve "alternativas"; no elijas tú, pregunta al usuario), TEXTO_SIN_COMPROBAR (no se pudo comprobar en el BOE si la norma cambió y el texto sale de una copia guardada: no lo des como vigente, dilo y lee "aviso_actualizacion"). Solo verifica normas: una sentencia del Supremo/Audiencias/TSJ NO se verifica aquí — dila como "no verificada" y no añadas de memoria nada de ella (ni número, ni ponente, ni contenido).',
+      'Verifica una cita legal concreta: comprueba que la norma existe, que está vigente y que el artículo citado existe, y devuelve su texto actual. Prueba primero contra el BOE y, si no la resuelve y la cita incluye la fecha de la disposición (p. ej. "Orden de 4 de mayo de 2009"), también contra el BOPV (Open Data Euskadi) — el campo "fuente" del resultado dice cuál la resolvió. Estados posibles: OK, NORMA_VIGENTE (sin artículo), NORMA_DEROGADA, NORMA_ANULADA (nula), VIGENCIA_AGOTADA (su plazo ya pasó), ESTADO_INCIERTO (no consta con claridad si sigue vigente), AUN_NO_VIGENTE (aún no ha entrado en vigor; ver "aviso_vigencia"), APARTADO_A_REVISAR (el artículo existe, pero el apartado o la letra citados no se han localizado o constan derogados: no la des por correcta), ARTICULO_NO_ENCONTRADO, ARTICULO_SIN_CONTENIDO (el artículo está suprimido, derogado o anulado: no lo des por vigente), NO_RESUELTA, AMBIGUA (varias normas posibles o ninguna segura: devuelve "alternativas"; no elijas tú, pregunta al usuario), TEXTO_SIN_COMPROBAR (el texto puede no ser el que rige: no lo des como vigente y dilo; en el BOE, no se pudo comprobar si la norma cambió, ver "aviso_actualizacion"; en la UE, CELLAR no dio la última versión consolidada, "version_comprobada": false, ver "aviso_version"). Las citas de la UE y del TJUE pueden dar además NORMA_NO_VIGENTE, IDIOMA_NO_DISPONIBLE, SIN_TEXTO o DISCREPANCIA. Solo OK y NORMA_VIGENTE son correctas. Coincidencia "aproximada": el artículo hallado puede no ser el citado. Di siempre lo que avisen "aviso_apartado", "aviso_articulo", "aviso_rango" y "aviso_vigencia". Solo verifica normas: una sentencia del Supremo/Audiencias/TSJ NO se verifica aquí — dila como "no verificada" y no añadas de memoria nada de ella (ni número, ni ponente, ni contenido).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -694,7 +694,7 @@ const TOOLS = [
     name: 'boe_verificar_escrito',
     annotations: { title: 'Verificar las citas legales de un escrito', readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     description:
-      'Analiza un escrito (demanda, recurso, contrato, informe) y verifica automáticamente todas las citas legales que contenga, contra el BOE consolidado y, cuando la cita trae fecha de disposición, también contra el BOPV (Open Data Euskadi). Devuelve, para cada cita, si la norma existe, si está vigente, si el artículo existe, y qué fuente la resolvió. Úsalo cuando el usuario pida revisar o verificar las citas de un texto. Una cita en estado AMBIGUA no está verificada: enseña sus "alternativas" y no elijas tú. Solo verifica normas: las sentencias del Supremo/Audiencias/TSJ que cite el escrito NO se verifican aquí — márcalas como "no verificadas" y no añadas de memoria nada de ellas (ni número, ni ponente, ni contenido); solo se comprueban en el CENDOJ con un navegador real y con permiso del usuario.',
+      'Analiza un escrito (demanda, recurso, contrato, informe) y verifica automáticamente todas las citas legales que contenga, contra el BOE consolidado; cuando la cita trae fecha de disposición, también contra el BOPV (Open Data Euskadi); las de normativa de la Unión Europea y las de resoluciones del TJUE (que no son legislación), contra CELLAR. Comprueba 25 citas salvo que se pida "maximo" (hasta 60): si hay "aviso_recorte", di cuántas quedan sin revisar. Devuelve, para cada cita, si la norma existe, si está vigente, si el artículo existe, y qué fuente la resolvió. Úsalo cuando el usuario pida revisar o verificar las citas de un texto. Una cita en estado AMBIGUA no está verificada: enseña sus "alternativas" y no elijas tú. APARTADO_A_REVISAR: el artículo existe, pero el apartado o la letra citados no se han localizado en su texto (o constan derogados): no la des por correcta. ARTICULO_SIN_CONTENIDO: el artículo citado está suprimido, derogado o anulado. Tampoco son correctas AUN_NO_VIGENTE, NORMA_DEROGADA, NORMA_NO_VIGENTE, NORMA_ANULADA, VIGENCIA_AGOTADA, ESTADO_INCIERTO, SIN_TEXTO, DISCREPANCIA, IDIOMA_NO_DISPONIBLE ni TEXTO_SIN_COMPROBAR; una coincidencia "aproximada" puede no ser el artículo citado. Di siempre lo que avisen "aviso_apartado", "aviso_articulo", "aviso_rango" (lo que NO se ha comprobado), "aviso_vigencia" y, en las de la UE, "aviso_version" (con "version_comprobada": false el texto puede no ser el que rige: TEXTO_SIN_COMPROBAR). Solo verifica normas: las sentencias del Supremo/Audiencias/TSJ que cite el escrito NO se verifican aquí — márcalas como "no verificadas" y no añadas de memoria nada de ellas (ni número, ni ponente, ni contenido); solo se comprueban en el CENDOJ con un navegador real y con permiso del usuario.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -744,7 +744,7 @@ const TOOLS = [
     name: 'euskadi_verificar_cita',
     annotations: { title: 'Verificar una cita del BOPV', readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     description:
-      'Verifica directamente una cita del BOPV (Open Data Euskadi) sin pasar por el BOE. La norma debe citarse con su fecha de disposición (p. ej. "Orden de 4 de mayo de 2009, del Consejero de..."), que es como se citan estas normas en la práctica — sin fecha no hay forma de resolverla, porque la API del BOPV no busca por título. En la mayoría de los casos es más cómodo usar boe_verificar_cita directamente: ya intenta esto automáticamente si el BOE no resuelve la cita.',
+      'Verifica directamente una cita del BOPV (Open Data Euskadi) sin pasar por el BOE. La norma debe citarse con su fecha de disposición (p. ej. "Orden de 4 de mayo de 2009, del Consejero de..."), que es como se citan estas normas en la práctica. Estados: OK, NORMA_VIGENTE, NORMA_DEROGADA, ESTADO_INCIERTO (el BOPV da una vigencia que no permite afirmarla: no la des por vigente), ARTICULO_NO_ENCONTRADO y NO_RESUELTA; no comprueba apartados ni letras. Sin fecha no hay forma de resolverla, porque la API del BOPV no busca por título. En la mayoría de los casos es más cómodo usar boe_verificar_cita directamente: ya intenta esto automáticamente si el BOE no resuelve la cita.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -774,7 +774,7 @@ const TOOLS = [
     name: 'boe_tc_texto_sentencia',
     annotations: { title: 'Texto de una sentencia del Tribunal Constitucional', readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     description:
-      'Texto completo (antecedentes, fundamentos jurídicos, fallo y votos particulares si los hay), materias y referencias a normas afectadas de una sentencia del Tribunal Constitucional, a partir de su identificador BOE-A-AAAA-N (el que devuelve boe_tc_buscar_sentencias). Indica siempre que es una sentencia del TC, no una norma, y da el url de la sentencia (campo "url" y "url_pdf") en cualquier cita.',
+      'Texto completo (antecedentes, fundamentos jurídicos, fallo y votos particulares si los hay), materias y referencias a normas afectadas de una sentencia del Tribunal Constitucional, a partir de su identificador BOE-A-AAAA-N (el que devuelve boe_tc_buscar_sentencias). Indica siempre que es una sentencia del TC, no una norma, y da el url de la sentencia (campo "url" y "url_pdf") en cualquier cita. Estados: OK, SIN_TEXTO y NO_RESUELTA (el documento no existe o no es del Tribunal Constitucional).',
     inputSchema: {
       type: 'object',
       properties: { id: { type: 'string', description: 'Identificador BOE-A-AAAA-N de la sentencia.' } },
@@ -848,7 +848,7 @@ const TOOLS = [
     name: 'ue_texto_articulo',
     annotations: { title: 'Texto de un artículo de un acto de la UE', readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     description:
-      'Texto literal de un artículo de un reglamento, directiva o decisión de la UE en la versión consolidada que rige hoy (o en el texto original si no hay consolidada), en castellano o en inglés. Si el texto no existe en el idioma pedido devuelve IDIOMA_NO_DISPONIBLE: nunca lo sustituye por otro idioma. El texto consolidado es documental, sin efecto jurídico: en cualquier cita da también "url_doue" (lo auténtico es el DOUE) y "version_desde".' + DESCRIPCION_COMO_CITAR,
+      'Texto literal de un artículo de un reglamento, directiva o decisión de la UE en la versión consolidada que rige hoy (o en el texto original si no hay consolidada), en castellano o en inglés. Si el texto no existe en el idioma pedido devuelve IDIOMA_NO_DISPONIBLE: nunca lo sustituye por otro idioma. Si hay "aviso_version", díselo al usuario: con version_comprobada: false el texto puede no ser el que rige. El texto consolidado es documental, sin efecto jurídico: en cualquier cita da también "url_doue" (lo auténtico es el DOUE) y "version_desde".' + DESCRIPCION_COMO_CITAR,
     inputSchema: {
       type: 'object',
       properties: {
@@ -863,7 +863,7 @@ const TOOLS = [
     name: 'ue_verificar_cita',
     annotations: { title: 'Verificar una cita de normativa de la UE', readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     description:
-      'Verifica una cita a un acto de la UE: que existe, si está en vigor y, si se da, que el artículo existe, con su texto vigente. Estados: OK, NORMA_VIGENTE, NORMA_NO_VIGENTE, ARTICULO_NO_ENCONTRADO, IDIOMA_NO_DISPONIBLE, NO_RESUELTA. boe_verificar_cita y boe_verificar_escrito ya mandan aquí solas las citas europeas (en castellano); usa esta herramienta para verificar en inglés.',
+      'Verifica una cita a un acto de la UE: que existe, si está en vigor y, si se da, que el artículo existe, con su texto vigente. Estados: OK, NORMA_VIGENTE, NORMA_NO_VIGENTE, ESTADO_INCIERTO (consta una derogación que puede ser solo parcial: lee aviso_vigencia), TEXTO_SIN_COMPROBAR (CELLAR no ha dado la última versión consolidada: lee aviso_version), ARTICULO_NO_ENCONTRADO, IDIOMA_NO_DISPONIBLE, NO_RESUELTA. Si hay aviso_vigencia, díselo al usuario. boe_verificar_cita y boe_verificar_escrito ya mandan aquí solas las citas europeas (en castellano); usa esta herramienta para verificar en inglés.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1063,6 +1063,33 @@ function herramientasVisibles() {
   return clienteAdmiteApps ? TOOLS : TOOLS.filter((t) => !soloParaVentana(t));
 }
 
+const FUENTE_BOE = 'BOE · legislación consolidada';
+const FUENTE_EUSKADI = 'Open Data Euskadi · BOPV (Gobierno Vasco)';
+const FUENTE_ESCRITO = 'BOE · legislación consolidada + Open Data Euskadi · BOPV + Oficina de Publicaciones de la UE · CELLAR (normativa y TJUE) (según cada cita, ver "fuente" en el detalle)';
+
+/** Los avisos de las fuentes presentes, cada uno bajo el nombre de su fuente (reglas 5, 7 y 16). */
+function avisosDeFuentes(fuentes) {
+  const hay = (parte) => fuentes.some((f) => String(f || '').includes(parte));
+  return Object.fromEntries(
+    [[FUENTE_BOE, FUENTE_BOE, AVISO], [FUENTE_EUSKADI, 'BOPV', AVISO_EUSKADI], [FUENTE_UE, FUENTE_UE, AVISO_UE], [N.FUENTE_TJUE, N.FUENTE_TJUE, N.AVISO_TJUE]]
+      .filter(([, parte]) => hay(parte))
+      .map(([nombre, , aviso]) => [nombre, aviso])
+  );
+}
+
+/** Fuente de un error, por la herramienta que falló. `undefined` en las que no consultan ninguna (permisos, ámbito). */
+function fuenteDeHerramienta(nombre) {
+  const n = String(nombre || '');
+  if (n === 'boe_verificar_escrito') return FUENTE_ESCRITO;
+  if (n.startsWith('euskadi_')) return FUENTE_EUSKADI;
+  if (/^ue_\w*jurisprudencia$/.test(n)) return N.FUENTE_TJUE;
+  if (n.startsWith('ue_')) return FUENTE_UE;
+  if (n.startsWith('boe_tc_')) return 'BOE · sumario diario (Tribunal Constitucional)';
+  if (n.startsWith('boe_borme_')) return FUENTE_BORME;
+  if (n.startsWith('boe_') && !/ambito/.test(n)) return FUENTE_BOE;
+  return undefined;
+}
+
 async function ejecutar(name, args) {
   args = args || {};
   switch (name) {
@@ -1107,12 +1134,12 @@ async function ejecutar(name, args) {
     }
     case 'boe_texto_articulo': {
       const idx = await indiceNorma(args.id);
-      const loc = localizarBloque(idx, args.articulo);
+      const ficha = await fichaNorma(args.id);
+      const { loc, citado } = N.localizarArticulo(idx, args.articulo, { aprueba: N.apruebaTexto(ficha.titulo) });
       if (!loc) {
-        return { error: `No hay ningún bloque que corresponda a "${args.articulo}" en ${args.id}.`, sugerencia: 'Consulta boe_indice_norma para ver los bloques disponibles.' };
+        return { fuente: FUENTE_BOE, error: `No hay ningún bloque que corresponda a "${args.articulo}" en ${args.id}.`, sugerencia: 'Consulta boe_indice_norma para ver los bloques disponibles.' };
       }
       const cuerpo = await textoBloque(args.id, loc.bloque);
-      const ficha = await fichaNorma(args.id);
       return {
         fuente: 'BOE · legislación consolidada',
         consultado: hoyISO(),
@@ -1126,10 +1153,14 @@ async function ejecutar(name, args) {
         bloque: loc.bloque,
         titulo: loc.titulo,
         coincidencia: loc.exacto ? 'exacta' : 'aproximada',
+        ...(loc.repetido ? { aviso_articulo: N.avisoRepetido(loc) } : {}),
+        ...N.avisosDeArticulo({ titulo: loc.titulo, texto: cuerpo && cuerpo.texto, sinContenido: cuerpo && cuerpo.sin_contenido }, citado),
         version_desde: cuerpo && cuerpo.version_desde,
         // B6: esta é a redacción máis recente que existe, pero pode que
         // aínda non estea en vigor -- ver `version_desde` fronte a hoxe.
         aun_no_vigente: Boolean(cuerpo && cuerpo.aun_no_vigente),
+        // «Suprimido», «Derogado»...: el artículo está en el índice, pero no tiene redacción vigente.
+        sin_contenido: (cuerpo && cuerpo.sin_contenido) || null,
         texto: cuerpo && cuerpo.texto,
         ...(cuerpo && cuerpo.texto ? { como_citar: COMO_CITAR_TEXTO } : {}),
         // 28/11/2026: false si no se pudo comprobar en el BOE que la copia guardada sigue al día.
@@ -1146,23 +1177,26 @@ async function ejecutar(name, args) {
     }
     case 'boe_resolver_norma': {
       const f = await resolverNorma(args.nombre);
-      if (!f) return { encontrada: false, consulta: args.nombre, detalle: 'Sin coincidencias en la colección consolidada del BOE.' };
+      if (!f) return { encontrada: false, consulta: args.nombre, fuente: FUENTE_BOE, detalle: 'Sin coincidencias en la colección consolidada del BOE.' };
       // Con duda no hay norma elegida: solo las alternativas.
       if (!f.id) return { encontrada: false, consulta: args.nombre, fuente: 'BOE · legislación consolidada', ...f, aviso: AVISO };
       return { encontrada: true, consulta: args.nombre, ...f, aviso: AVISO };
     }
     case 'boe_verificar_cita': {
       const r = await verificarCitaMultifuente(args.norma, args.articulo);
-      const aviso = r.fuente === 'Open Data Euskadi · BOPV (Gobierno Vasco)' ? AVISO_EUSKADI : r.fuente === FUENTE_UE ? AVISO_UE : AVISO;
-      return { consultado: hoyISO(), cita: { norma: args.norma, articulo: args.articulo || null }, ...r, aviso };
+      // Cada fuente con su aviso (el TJUE ya trae el suyo); con dos fuentes, los dos por separado.
+      const avisos = avisosDeFuentes([r.fuente]);
+      const textos = Object.values(avisos);
+      return { consultado: hoyISO(), cita: { norma: args.norma, articulo: args.articulo || null }, ...r, ...(textos.length > 1 ? { avisos } : { aviso: r.aviso || textos[0] }) };
     }
     case 'boe_verificar_escrito': {
       const r = await verificarEscrito(args.texto, { maximo: args.maximo, incluirTexto: args.incluir_texto });
       return {
-        fuente: 'BOE · legislación consolidada + Open Data Euskadi · BOPV + Oficina de Publicaciones de la UE · CELLAR (según cada cita, ver "fuente" en el detalle)',
+        fuente: FUENTE_ESCRITO,
         consultado: hoyISO(),
         ...r,
-        nota: 'Una cita NO_RESUELTA no significa que sea falsa: puede tratarse de normativa de otra comunidad autónoma, reglamentaria, o de un Tratado de la UE, que no está en ninguna de las fuentes de este conector. Revísala a mano. Cada cita lleva el aviso de su propia fuente: el texto consolidado de la UE es documental (lo auténtico es el DOUE).',
+        nota: 'Una cita NO_RESUELTA no significa que sea falsa: puede tratarse de normativa de otra comunidad autónoma, reglamentaria, o de un Tratado de la UE, que no está en ninguna de las fuentes de este conector. Revísala a mano. El aviso de cada fuente está en "avisos", con el mismo nombre que lleva "fuente" en cada cita.',
+        avisos: avisosDeFuentes(r.detalle.map((d) => d.fuente)),
       };
     }
     case 'boe_comprobar_atajos': {
@@ -1194,8 +1228,8 @@ async function ejecutar(name, args) {
       return { fuente: 'BOE · sumario diario (Tribunal Constitucional)', tipo: 'sentencias, no legislación', consultado: hoyISO(), ...r, aviso: AVISO_TC };
     }
     case 'boe_tc_texto_sentencia': {
-      const f = await textoSentenciaTC(args.id);
-      return { fuente: 'BOE · sumario diario (Tribunal Constitucional)', tipo: 'sentencia, no legislación', consultado: hoyISO(), ...f, aviso: AVISO_TC };
+      const f = await sentenciaTC(args.id);
+      return { fuente: 'BOE · sumario diario (Tribunal Constitucional)', ...(f.estado === 'NO_RESUELTA' ? {} : { tipo: f.rango === 'Auto' ? 'auto, no legislación' : 'sentencia, no legislación' }), consultado: hoyISO(), ...f, aviso: AVISO_TC };
     }
     case 'boe_borme_buscar': {
       const r = await buscarBorme(args);
@@ -1483,13 +1517,14 @@ async function manejar(msg) {
         // Aviso de versión nueva (1.7.2): solo en las primeras respuestas de cada arranque.
         if (avisoVersion && avisosDados < 2 && datos && typeof datos === 'object' && !Array.isArray(datos)) {
           avisosDados++;
-          datos.aviso_actualizacion = avisoVersion;
+          // Campo propio: "aviso_actualizacion" es el de «texto sin comprobar» y no se puede pisar (25/12/2026).
+          datos.aviso_version_nueva = avisoVersion;
         }
         return responder(id, { content: [{ type: 'text', text: JSON.stringify(datos, null, 1) }] });
       } catch (e) {
         log(`[error] ${nombre}: ${e.stack || e.message}`);
         return responder(id, {
-          content: [{ type: 'text', text: JSON.stringify({ error: e.message, herramienta: nombre, fuente: 'BOE · legislación consolidada' }) }],
+          content: [{ type: 'text', text: JSON.stringify({ error: e.message, herramienta: nombre, fuente: e.fuente || fuenteDeHerramienta(nombre) }) }],
           isError: true,
         });
       }

@@ -186,6 +186,28 @@ async function llamar(name, args) {
   ok(!/<[a-z]/i.test(stc79.texto || ''), 'el texto sale limpio, sin etiquetas XML');
   ok(stc79.referencias_a_normas_anteriores.some((r) => r.norma === 'BOE-A-2023-12203'), 'trae las referencias a las normas afectadas');
 
+  console.log('\n── 9 bis. Fase R2 de la 1.8.2 (25/12/2026): UE, TJUE, TC y BOPV ──');
+  const a6 = await llamar('ue_texto_articulo', { norma: 'Directiva (UE) 2024/825', articulo: '1' });
+  ok(a6.estado === 'OK' && a6.texto.length > 6000 && !/<\/?[a-z]*$/i.test(a6.texto), `A6: el artículo 1 de la Directiva 2024/825 llega entero (${(a6.texto || '').length} caracteres)`);
+  const a7 = await llamar('ue_verificar_cita', { norma: 'Directiva (UE) 2023/2673', articulo: '16 bis' });
+  ok(a7.estado === 'ARTICULO_NO_ENCONTRADO', `A7: el «16 bis» es de otra directiva (${a7.estado})`);
+  const a8 = await llamar('ue_verificar_cita', { norma: 'Directiva 2008/48/CE', articulo: '8' });
+  ok(a8.estado === 'NORMA_NO_VIGENTE' && a8.fin_de_vigencia === '19/11/2026', `A8: la Directiva 2008/48 está derogada (${a8.estado}, ${a8.fin_de_vigencia})`);
+  const a8b = await llamar('ue_verificar_cita', { norma: 'Directiva 2011/83/UE', articulo: '16' });
+  ok(a8b.estado === 'OK' && a8b.en_vigor === true, `A8: la 2011/83, con un solo artículo derogado, no (${a8b.estado})`);
+  const b15 = await llamar('ue_verificar_cita', { norma: 'Reglamento de Servicios Digitales', articulo: '6' });
+  ok(b15.estado === 'OK' && b15.texto && (b15.version_celex !== '32022R2065' || /es la inicial/.test(b15.aviso_version)), `B15: Servicios Digitales, art. 6, con texto; si es el original, lo dice (${b15.estado}, ${b15.version_celex})`);
+  const a14 = await llamar('boe_tc_texto_sentencia', { id: 'BOE-A-2015-11430' });
+  ok(a14.estado === 'NO_RESUELTA' && !a14.texto && !a14.tipo, 'A14: el Estatuto de los Trabajadores no es una sentencia');
+  const a14b = await llamar('boe_tc_texto_sentencia', { id: 'BOE-A-2099-99999' });
+  ok(a14b.estado === 'NO_RESUELTA' && !a14b.url, 'A14: un id inexistente, estado explícito y sin enlace');
+  const a15 = await llamar('euskadi_verificar_cita', { norma: 'Orden de 4 de junio de 2024, de la Consejera de Desarrollo Económico, Sostenibilidad y Medio Ambiente, bases reguladoras, estrategia de desarrollo local participativo, sector pesquero', articulo: '30' });
+  ok(a15.estado === 'ARTICULO_NO_ENCONTRADO' && a15.norma_id === '2024/07/3178', `A15: el artículo 30 es de otra ley (${a15.estado}, ${a15.norma_id})`);
+  for (const ref of ['C-26/62', 'asunto 26/62']) {
+    const b1a = await llamar('ue_verificar_jurisprudencia', { referencia: ref });
+    ok(b1a.estado === 'OK' && b1a.celex === '61962CJ0026', `B1: «${ref}» (${b1a.estado})`);
+  }
+
   console.log('\n── 10. Regresión B1-B6 (revisión de seguridad/correctitud, 21-22/09/2026) ──');
 
   // B1: "1.902" (punto de millares del Código Civil) no es el apartado 902

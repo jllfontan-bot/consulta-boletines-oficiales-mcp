@@ -290,6 +290,10 @@ function transporteHttps({ host, path: ruta, accept, ca, timeoutMs }) {
         res.setEncoding('utf8');
         res.on('data', (c) => { body += c; });
         res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+        // Conexión cortada a media respuesta: no hay 'end', y sin esto la llamada no acababa nunca (25/12/2026).
+        const cortada = () => { if (!res.complete) reject(new Error(`${host} cortó la conexión a media respuesta (ECONNRESET)`)); };
+        res.on('error', cortada);
+        res.on('close', cortada);
       }
     );
     req.on('timeout', () => { req.destroy(new Error(`timeout tras ${Math.round(timeoutMs / 1000)} s`)); });
@@ -315,6 +319,7 @@ function configurar(opciones = {}) {
     transporteHttp = opciones.transporte || transporteHttps;
   }
   // Solo para pruebas y para la decisión 7 (caché del TJUE solo en memoria si lo aconseja op-copyright).
+  if (opciones.esperaReintentoUE !== undefined) esperaReintentoUE = opciones.esperaReintentoUE; // solo para pruebas
   if (opciones.tjueCacheDisco !== undefined) tjueCacheDisco = Boolean(opciones.tjueCacheDisco);
   if (opciones.vaciarCacheMemoria) cache.clear();
 }
@@ -455,13 +460,26 @@ function extraerBloques(xml) {
   return bloques;
 }
 
-/** Devuelve la versión vigente hoy (última con fecha_vigencia <= hoy), o la última. */
+/**
+ * La última publicada. El XML del BOE no siempre trae las versiones en orden: el art. 43 LGT acaba en la de 2004 y salía
+ * esa como vigente en vez de la de 2015 (25/12/2026; 20 artículos de la LEC, la LOPJ y la LGT). Se ordena por publicación,
+ * no por entrada en vigor: un decreto-ley no convalidado puede llevar una vigencia posterior a la norma que lo sustituyó
+ * (arts. 274 a 287 LGSS). Contrastado con la redacción que muestra boe.es. Sin fecha, manda el orden del documento.
+ */
+function ultimaPublicada(versiones) {
+  return versiones.reduce((a, b) => {
+    const [fa, fb] = [a.meta.fecha_publicacion, b.meta.fecha_publicacion];
+    return fa && fb && fb < fa ? a : b;
+  });
+}
+
+/** Devuelve la versión vigente hoy (la última publicada con fecha_vigencia <= hoy), o la última. */
 function versionVigente(versiones) {
   if (!versiones.length) return null;
   // B11: hora de Madrid, non UTC -- ver `hoyISO`.
   const hoy = FMT_HOY_MADRID.format(new Date()).replace(/-/g, '');
   const aplicables = versiones.filter((v) => !v.meta.fecha_vigencia || v.meta.fecha_vigencia <= hoy);
-  if (aplicables.length) return aplicables[aplicables.length - 1];
+  if (aplicables.length) return ultimaPublicada(aplicables);
   // B6: ningunha versión está aínda vixente (todas as `fecha_vigencia` son
   // futuras) -- devólvese a máis recente coma referencia (é o único texto
   // dispoñible), pero marcada con `_aunNoVigente` para que quen chame poida
@@ -470,6 +488,15 @@ function versionVigente(versiones) {
   // vixente o 2026-09-22, cinco meses antes de entrar en vigor).
   const ultima = versiones[versiones.length - 1];
   return ultima ? { ...ultima, _aunNoVigente: true } : null;
+}
+
+// Un artículo suprimido, derogado o anulado sigue en el texto consolidado con su rótulo y, debajo, «(Suprimido)».
+const _RE_LINEA_SIN_CONTENIDO = /^(?:\((?:derogad|suprimid|anulad|sin (?:contenido|efecto))[^)]*\)|(?:(?:derogad|suprimid|anulad)[oa]s?|sin (?:contenido|efecto)))\s*\.?$/i;
+/** «Suprimido», «Derogado», «Anulado», «Sin contenido»... si eso es todo lo que dice el artículo; si no, null. */
+function sinContenido(texto) {
+  const lineas = String(texto || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const x = [...lineas.slice(0, 2), (lineas[0] || '').replace(/^art[^.(]*\.?\s*/i, '')].find((l) => _RE_LINEA_SIN_CONTENIDO.test(l));
+  return x ? x.replace(/^\(|\)?\s*\.?$/g, '') : null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -511,17 +538,47 @@ const ATAJOS = [
   { id: 'BOE-A-1979-23709', siglas: ['lotc'], nombres: ['ley organica del tribunal constitucional'] },
 ];
 
+// Lo que puede acompañar al nombre sin cambiar de norma («texto refundido de la Ley Concursal», «Código Civil español»).
+// Con cualquier otra palabra delante o detrás es OTRA norma: hasta el 25/12/2026 bastaba con contener el nombre, y el «Código
+// Penal Militar», la «Constitución de Cádiz» o el «Reglamento del Impuesto sobre el Valor Añadido» salían como la conocida.
+const _DELANTE_ATAJO = new Set(['el', 'la', 'los', 'las', 'lo', 'de', 'del', 'al', 'y', 'en', 'para', 'por', 'que', 'se', 'citado', 'citada', 'referido',
+  'referida', 'mencionado', 'mencionada', 'vigente', 'actual', 'nuevo', 'nueva', 'propio', 'propia', 'mismo', 'misma', 'texto', 'refundido', 'articulado',
+  'aprueba', 'publica', 'ley', 'organica', 'real', 'decreto', 'legislativo', 'general', 'reguladora', 'medidas', 'rd', 'rdleg', 'lo', 'art', 'arts',
+  'articulo', 'articulos', 'apartado', 'parrafo', 'letra', 'sustantiva', 'sustantivo', 'adjetiva', 'procesal', 'rituaria', 'norma']);
+const _DETRAS_ATAJO = new Set(['espanol', 'espanola', 'vigente', 'actual', 'consolidado', 'consolidada', 'administrativa', 'aprobado', 'aprobada', 'promulgado',
+  'promulgada', 'texto', 'y', 'e', 'o', 'u', 'a', 'al', 'en', 'por', 'segun', 'conforme', 'que', 'cuando', 'con', 'como', 'no', 'se', 'establece', 'dispone', 'regula']);
+// Detrás de una sigla puede venir cualquier palabra del escrito; solo cambian de norma estas.
+const _RE_OTRA_TRAS_SIGLA = /^(?:militar|naval|catal|foral|galleg|vasc|navarr|aragones|balear|valencian|andalu|canari|canonic|europe|frances|italian|aleman|portugues|antigu|anterior|derogad)/;
+
+function _esEseAtajo(a, delante, detras, esSigla) {
+  // Otro año, otra norma: «LEC de 1881», «Ley General Tributaria 230/1963», «LAU 1964».
+  const anio = a.id.split('-')[2];
+  if ([...delante.matchAll(/\d+\/(\d{4})(?!\d)/g)].some((x) => x[1] !== anio)) return false;
+  const x = /^[\s,(]*(?:(?:de|del|n\.?[º°o]?|num\.?|ley|organica|real|decreto|legislativo|rd|rdl|rdleg|lo)\s+)*(?:\d+\/)?(\d{4})(?![\d/])/.exec(detras);
+  if (x) return x[1] === anio;
+  const propias = new Set(a.siglas);
+  if (!delante.split(/[^a-z0-9/]+/).filter(Boolean).every((w) => _DELANTE_ATAJO.has(w) || propias.has(w) || /^\d/.test(w) || MESES_ES[w])) return false;
+  const resto = detras.replace(/^-/, ' ');
+  if (/^\s*(?:$|[,;:()[\]«»"“”'–—]|\.\s*$)/.test(resto)) return true;
+  const sig = resto.trim().split(/[\s,.;:()]+/);
+  if (/^del?$/.test(sig[0])) return sig[0] === 'de' && sig[1] === 'espana';
+  return esSigla ? !/^\S/.test(resto) && !_RE_OTRA_TRAS_SIGLA.test(sig[0]) : _DETRAS_ATAJO.has(sig[0]);
+}
+
 function buscarAtajo(hint) {
   const h = norm(hint);
   if (!h) return null;
   let mejor = null;
   for (const a of ATAJOS) {
-    for (const n of a.nombres) {
-      if (h.includes(n) && (!mejor || n.length > mejor.len)) mejor = { id: a.id, len: n.length, via: n };
-    }
-    for (const s of a.siglas) {
-      const re = new RegExp(`(^|[^a-z0-9])${s}([^a-z0-9]|$)`, 'i');
-      if (re.test(h) && (!mejor || s.length > mejor.len)) mejor = { id: a.id, len: s.length, via: s };
+    for (const [lista, esSigla] of [[a.nombres, false], [a.siglas, true]]) {
+      for (const n of lista) {
+        if (mejor && n.length <= mejor.len) continue;
+        for (let i = h.indexOf(n); i >= 0; i = h.indexOf(n, i + 1)) {
+          const fin = i + n.length;
+          if (/[a-z0-9]/.test(h[i - 1] || '') || /[a-z0-9]/.test(h[fin] || '')) continue;
+          if (_esEseAtajo(a, h.slice(0, i), h.slice(fin), esSigla)) { mejor = { id: a.id, len: n.length, via: n }; break; }
+        }
+      }
     }
   }
   return mejor;
@@ -676,9 +733,10 @@ async function metadatosNorma(id) {
  * Valor guardado (memoria y disco) que solo se da por bueno si se guardó con la misma
  * `fecha_actualizacion` que tiene hoy la norma en el BOE. Devuelve
  * { valor, comprobada, fecha_actualizacion, copia?, aviso_actualizacion? }.
+ *   valida(valor): false si una copia guardada no sirve (p. ej. un texto vacío guardado por versiones anteriores).
  *   leerAntigua(): copia anterior a este formato ({ v, t } ya convertida), solo como reserva sin red.
  */
-async function segunActualizacion({ clave, id, ttlDisco, descargar, leerAntigua }) {
+async function segunActualizacion({ clave, id, ttlDisco, descargar, leerAntigua, valida = () => true }) {
   const meta = await metadatosNorma(id);
   const fa = meta.fecha_actualizacion;
   const mem = cacheGet(clave);
@@ -686,7 +744,7 @@ async function segunActualizacion({ clave, id, ttlDisco, descargar, leerAntigua 
   if (meta.comprobada && mem && mem.fecha_actualizacion === fa) return { valor: mem.valor, comprobada: true, fecha_actualizacion: fa };
   if (meta.comprobada && fa) {
     const d = cacheDiskGet(clave, ttlDisco);
-    if (d && d.formato === 2 && d.fecha_actualizacion === fa) {
+    if (d && d.formato === 2 && d.fecha_actualizacion === fa && valida(d.valor)) {
       cacheSet(clave, d);
       return { valor: d.valor, comprobada: true, fecha_actualizacion: fa };
     }
@@ -704,7 +762,7 @@ async function segunActualizacion({ clave, id, ttlDisco, descargar, leerAntigua 
   let copia = mem ? { v: mem.valor, t: mem.descargado } : null;
   if (!copia) {
     const d = cacheDiskLeer(clave, ttlDisco);
-    if (d && d.v && d.v.formato === 2) copia = { v: d.v.valor, t: d.v.descargado || d.t };
+    if (d && d.v && d.v.formato === 2 && valida(d.v.valor)) copia = { v: d.v.valor, t: d.v.descargado || d.t };
     else if (leerAntigua) copia = leerAntigua();
   }
   if (copia) {
@@ -762,8 +820,12 @@ async function textoCompletoNorma(id) {
       const { status, body } = await httpGet(reqPath, 'application/xml');
       if (status === 404) throw new ApiError(404, 'La norma o el bloque no existe en la colección consolidada.');
       if (status >= 400) throw new ApiError(status, `El BOE respondió ${status}.`);
-      return extraerBloques(body);
+      const bloques = extraerBloques(body);
+      // Una página de mantenimiento (código 200) o un XML incompleto se guardaban 7 días como norma sin artículos (25/12/2026).
+      if (!bloques.length || /<texto>(?![\s\S]*<\/texto>)/.test(body)) throw new ApiError(502, 'El BOE no ha devuelto el articulado de esta norma (respuesta vacía o incompleta). Prueba de nuevo más tarde.');
+      return bloques;
     },
+    valida: (v) => Array.isArray(v) && v.length > 0,
     // Copias de antes del 28/11/2026: un array de bloques, sin fecha de actualización.
     leerAntigua: () => {
       const d = cacheDiskLeer(claveAntigua, TEXTO_TTL_MS);
@@ -777,7 +839,7 @@ async function textoCompletoNorma(id) {
 async function indiceNormaDetalle(id) {
   const t = await textoCompletoNorma(id);
   const bloques = t.bloques.map((b) => {
-    const ultima = b.versiones[b.versiones.length - 1];
+    const ultima = b.versiones.length ? ultimaPublicada(b.versiones) : null;
     return {
       bloque: b.id,
       titulo: b.titulo,
@@ -807,6 +869,7 @@ async function textoBloque(id, bloque) {
     introducida_por: v.meta.id_norma || null,
     versiones_totales: b.versiones.length,
     aun_no_vigente: v._aunNoVigente === true,
+    sin_contenido: sinContenido(v.texto),
     actualizacion_comprobada: t.comprobada,
     ...(t.comprobada ? {} : { aviso_actualizacion: t.aviso_actualizacion }),
   };
@@ -855,17 +918,105 @@ async function analisisNorma(id) {
 }
 
 /** Localiza el bloque de un artículo dentro del índice. */
-function localizarBloque(indice, referencia) {
+// Números escritos con palabras. El BOE titula así TODOS los artículos de la LOPJ, la LCS y la LOTC («Artículo quinto»,
+// «Artículo ciento uno») y las disposiciones de casi todas las normas («vigésima primera», «vigesimoprimera»). Hasta el
+// 25/12/2026 «art. 5 LOPJ» salía ARTICULO_NO_ENCONTRADO.
+const _UNIDADES = { un: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9 };
+const _CARDINALES = {
+  ..._UNIDADES, diez: 10, once: 11, doce: 12, trece: 13, catorce: 14, quince: 15, dieciseis: 16, diecisiete: 17, dieciocho: 18, diecinueve: 19,
+  veinte: 20, treinta: 30, cuarenta: 40, cincuenta: 50, sesenta: 60, setenta: 70, ochenta: 80, noventa: 90,
+  ...Object.fromEntries(Object.entries(_UNIDADES).map(([k, v]) => ['veinti' + k, 20 + v])),
+  cien: 100, ciento: 100, doscientos: 200, trescientos: 300, cuatrocientos: 400, quinientos: 500, seiscientos: 600, setecientos: 700, ochocientos: 800, novecientos: 900,
+};
+// Sin la vocal final: valen «primero», «primera» y «primer».
+const _ORDINALES = { primer: 1, segund: 2, tercer: 3, cuart: 4, quint: 5, sext: 6, septim: 7, setim: 7, octav: 8, noven: 9, undecim: 11, duodecim: 12 };
+const _DECENAS_ORDINALES = { decim: 10, vigesim: 20, trigesim: 30, cuadragesim: 40, quincuagesim: 50, sexagesim: 60, septuagesim: 70, octogesim: 80, nonagesim: 90, centesim: 100 };
+const _RE_SUFIJO_NUMERO = /^(?:bis|ter|quater|quinquies|sexies|septies|octies|nonies|decies)$/;
+
+function _valorPalabra(w) {
+  if (Object.hasOwn(_CARDINALES, w)) return _CARDINALES[w];
+  const raiz = w.replace(/[oa]$/, '');
+  if (Object.hasOwn(_ORDINALES, raiz)) return _ORDINALES[raiz];
+  if (Object.hasOwn(_DECENAS_ORDINALES, raiz)) return _DECENAS_ORDINALES[raiz];
+  const junto = /^(decim|vigesim|trigesim|cuadragesim|quincuagesim|sexagesim|septuagesim|octogesim|nonagesim)[oa](.+)$/.exec(w);
+  const unidad = junto && _ORDINALES[junto[2].replace(/[oa]$/, '')];
+  return unidad && unidad < 10 ? _DECENAS_ORDINALES[junto[1]] + unidad : null;
+}
+
+/** «quinto», «ciento uno», «vigesimoprimera bis», «3.ª», «22 quáter» → «5», «101», «21 bis», «3», «22 quater»; «única» → «unica». Si sobra algo, null. */
+function claveNumero(texto) {
+  const w = norm(texto).replace(/(\d)\s*\.?\s*[ºª°]/g, '$1').replace(/(\d)a\b/g, '$1').replace(/[.:]+$/, '').split(' ').filter(Boolean);
+  let sufijo = '';
+  if (w.length > 1 && _RE_SUFIJO_NUMERO.test(w[w.length - 1])) sufijo = ' ' + w.pop();
+  if (!w.length) return null;
+  if (w.length === 1 && /^unic[oa]$/.test(w[0])) return 'unica' + sufijo;
+  if (w.length === 1 && /^\d+$/.test(w[0])) return Number(w[0]) + sufijo;
+  let total = 0;
+  let previo = Infinity;
+  for (const x of w) {
+    if (x === 'y') continue;
+    const v = _valorPalabra(x);
+    // Siempre de mayor a menor orden: «ciento | treinta | y | cuatro».
+    if (!v || String(v).length >= String(previo).length) return null;
+    total += v;
+    previo = v;
+  }
+  return total ? total + sufijo : null;
+}
+
+const RE_TITULO_DISPOSICION = /^disposicion (adicional|transitoria|final|derogatoria) (.+)$/;
+/** Clave de una disposición («adicional|3»), o null si el texto no nombra una sola con su número. */
+function claveDisposicion(texto) {
+  const x = RE_TITULO_DISPOSICION.exec(norm(texto));
+  const numero = x && claveNumero(x[2]);
+  return numero ? `${x[1]}|${numero}` : null;
+}
+
+// «Artículo 398.a», «Artículo setenta y seis. a)», «Artículo 236-ñ.»: artículos cuya letra es parte de su número.
+const _RE_LETRA_EN_TITULO = /^articulo (.+?)[\s.-]+([a-z]~?)\)?$/;
+function letraEnTitulo(titulo) {
+  const x = _RE_LETRA_EN_TITULO.exec(norm(String(titulo || '').replace(/ñ/gi, 'n~')).replace(/\.$/, ''));
+  const numero = x && claveNumero(x[1]);
+  return numero ? { numero, letra: x[2].replace('n~', 'ñ') } : null;
+}
+
+/** «76 a)» en una ley que tiene un «Artículo setenta y seis. a)» propio (LCS, Reglamento Hipotecario), o null. */
+function bloqueConLetra(indice, base, piezas) {
+  const p = piezas && piezas[0];
+  const numero = p && p.clase === 'letra' ? claveNumero(base) : null;
+  if (!numero) return null;
+  const b = indice.find((x) => { const l = letraEnTitulo(x.titulo); return l && l.numero === numero && l.letra === p.valor; });
+  return b ? { ...b, exacto: true } : null;
+}
+
+const RE_NORMA_QUE_APRUEBA = /\bpor (?:el|la) que se (?:aprueba|publica)\b/;
+/** ¿Es la disposición que aprueba o publica otro texto (un código, un reglamento, un texto refundido)? */
+const apruebaTexto = (titulo) => RE_NORMA_QUE_APRUEBA.test(norm(titulo));
+
+function localizarBloque(indice, referencia, { aprueba = false } = {}) {
   const ref = norm(referencia);
-  // el BOE titula los bloques como "Art 1902" o "Artículo 24"; ambos se aceptan.
+  // Una disposición es esa o ninguna: «adicional vigésima primera» no es la «vigésima primera bis».
+  const disposicion = claveDisposicion(ref);
+  if (disposicion) {
+    const iguales = indice.filter((b) => claveDisposicion(b.titulo) === disposicion);
+    if (!iguales.length) return null;
+    // Repetida (la norma que aprueba un texto y el propio texto): existe, pero no se sabe cuál se cita.
+    return { ...iguales[0], exacto: iguales.length === 1 };
+  }
+  if (!ref) return null;
+  const porId = indice.find((b) => b.bloque === referencia);
+  if (porId) return { ...porId, exacto: true };
+  // el BOE titula los bloques como "Art 1902" o "Artículo 24"; ambos se aceptan. La «ñ» se conserva («236-ñ» no es «236-n»).
   const prefijo = /^art(iculo)?s?\.?\s*/;
-  const soloNum = ref.replace(prefijo, '').trim();
+  const numeroDe = (s) => norm(String(s).replace(/ñ/gi, 'n~')).replace(prefijo, '').replace(/\.$/, '').trim();
+  const soloNum = numeroDe(referencia);
   // B1: "1.902" (punto de millares, habitual citando el Código Civil: art.
   // 1902, 1544...) y "1902" (como lo titula el propio índice del BOE, SIN
   // punto) son el MISMO artículo -- probarlo tiene que ir ANTES del recorte
   // por apartado de abajo, o "1.902" acababa casando por error con el
   // bloque "Art 1" (como si 902 fuese su apartado, que no existe).
-  const sinPuntoDeMiles = soloNum.replace(/\./g, '');
+  // Solo si de verdad es un punto de millares: «56.3» es el apartado 3 del 56, no el artículo 563.
+  const sinPuntoDeMiles = /^\d{1,3}(?:\.\d{3})+(?!\d)/.test(soloNum) ? soloNum.replace(/\./g, '') : soloNum;
   // el bloque es por artículo completo: un apartado citado (24.2) se busca
   // por su número base si no hay bloque para el apartado exacto. Un punto
   // de millares real dejar SIEMPRE exactamente 3 dígitos detrás (1.902,
@@ -876,16 +1027,32 @@ function localizarBloque(indice, referencia) {
   const pareceMiles = partes.length === 2 && /^\d{3}$/.test(partes[1]);
   const numBase = pareceMiles ? null : partes[0].trim();
 
-  const candidatos = [];
+  const titulados = indice.map((b) => ({ b, num: numeroDe(b.titulo) }));
+  // Dos artículos con el mismo número: el del decreto que aprueba o publica un código y el del propio código. «Art. 1 del
+  // Código de Comercio» daba el del decreto (25/12/2026). Con `aprueba`, el segundo; se dice siempre que hay otro.
+  const elegir = (iguales, exacto) => {
+    const elegido = aprueba && iguales.length > 1 ? iguales[1] : iguales[0];
+    const otros = iguales.filter((x) => x !== elegido).map((x) => ({ bloque: x.b.bloque, titulo: x.b.titulo }));
+    return { ...elegido.b, exacto, ...(otros.length ? { repetido: otros } : {}) };
+  };
+  const enteros = titulados.filter((x) => x.num === soloNum || x.num === sinPuntoDeMiles);
+  if (enteros.length) return elegir(enteros, true);
+  const deBase = numBase ? titulados.filter((x) => x.num === numBase) : [];
+  if (deBase.length) return elegir(deBase, false);
+  const candidatos = titulados
+    .filter(({ b, num }) => num.startsWith(`${soloNum} `) || (numBase && num.startsWith(`${numBase} `)) || (ref.length > 4 && norm(b.titulo).includes(ref)))
+    .map((x) => x.b);
+  // Títulos con el número en palabras: solo si el número es exactamente ese.
+  const enPalabras = new Map();
   for (const b of indice) {
-    const t = norm(b.titulo);
-    if (b.bloque === referencia || t === ref) return { ...b, exacto: true };
-    const tNum = t.replace(prefijo, '').trim();
-    if (tNum === soloNum || tNum === sinPuntoDeMiles) return { ...b, exacto: true };
-    if (numBase && tNum === numBase) return { ...b, exacto: numBase === soloNum };
-    if (tNum.startsWith(`${soloNum} `) || (numBase && tNum.startsWith(`${numBase} `))) candidatos.push(b);
-    if (t.includes(ref) && ref.length > 4) candidatos.push(b);
+    const x = /^articulo (\D+)$/.exec(norm(b.titulo));
+    const clave = x && claveNumero(x[1]);
+    if (clave && !enPalabras.has(clave)) enPalabras.set(clave, b);
   }
+  const entero = claveNumero(sinPuntoDeMiles);
+  if (entero && partes.length === 1 && enPalabras.has(entero)) return { ...enPalabras.get(entero), exacto: true };
+  const base = numBase && claveNumero(numBase);
+  if (base && enPalabras.has(base)) return { ...enPalabras.get(base), exacto: partes.length === 1 };
   return candidatos.length ? { ...candidatos[0], exacto: false } : null;
 }
 
@@ -919,12 +1086,24 @@ const _PISTA_TIPO_NORMA_RE = /\b(ley|decreto|reglamento|orden|circular|resoluci[
 // "Real Decreto-ley", "Real Decreto ley": la misma cosa al comparar rangos.
 const sinGuiones = (t) => norm(t).replace(/[-\s]+/g, ' ');
 
-// Rangos que no se pueden sustituir por otro más corto: quien cita una "Ley
-// Orgánica" no cita una "Ley" con el mismo número.
-function rangoEspecificoCitado(texto, numero) {
-  const r = new RegExp(`\\b(ley organica|real decreto ley|real decreto legislativo) (?:(?:n|num|numero)[.º°]* )?${numero}(?!\\d)`);
-  const m = r.exec(sinGuiones(texto));
-  return m ? m[1] : null;
+// Rango escrito justo delante del número: quien cita un «Real Decreto 39/2015» no cita la Ley 39/2015 (salía «correcta» hasta
+// el 25/12/2026, porque solo se exigían la ley orgánica, el decreto-ley y el decreto legislativo). De más largo a más corto.
+const _RANGOS = ['real decreto legislativo', 'real decreto ley', 'decreto foral legislativo', 'decreto ley foral', 'decreto foral', 'decreto legislativo', 'decreto ley',
+  'real decreto', 'decreto', 'ley organica', 'ley foral', 'ley', 'orden foral', 'orden', 'resolucion', 'circular', 'instruccion'];
+const _RANGOS_ABREVIADOS = {
+  lo: ['ley organica'], lf: ['ley foral'], rd: ['real decreto'],
+  'rd ley': ['real decreto ley'], rdley: ['real decreto ley'],
+  'rd legislativo': ['real decreto legislativo'], 'rd leg': ['real decreto legislativo'], rdleg: ['real decreto legislativo'], rdlgtvo: ['real decreto legislativo'], rdlvo: ['real decreto legislativo'], rdlg: ['real decreto legislativo'],
+  rdl: ['real decreto ley', 'real decreto legislativo'], dl: ['decreto ley', 'decreto legislativo'], dleg: ['decreto legislativo'],
+};
+const _RE_RANGO_CITADO = `(?<![a-z0-9])(${[..._RANGOS, ...Object.keys(_RANGOS_ABREVIADOS).sort((a, b) => b.length - a.length)].join('|')})`;
+
+/** Rangos (normalizados) que admite lo escrito delante del número, o null si no se reconoce ninguno. */
+function rangosCitados(texto, numero) {
+  const t = sinGuiones(texto).replace(/(?<![a-z0-9])(?:[a-z]\. ?){2,5}/g, (x) => x.replace(/[. ]/g, '') + ' ');
+  // Entre los dos cabe una palabra («ley gallega 9/2007»), «n.º» y las siglas del órgano («Orden HAC/557/2026»).
+  const m = new RegExp(`${_RE_RANGO_CITADO}\\.?(?: (?!de |del )[a-z]+)?(?: (?:n|num|numero)[.º°]*)? (?:[a-z]{2,6}/)?${numero}(?!\\d)`).exec(t);
+  return m ? _RANGOS_ABREVIADOS[m[1]] || [m[1]] : null;
 }
 
 // La fecha que va justo detrás del número ("Ley 1/2000, de 7 de enero") es parte
@@ -962,8 +1141,12 @@ function fechaTrasNumero(texto, numero) {
 function elegirPorNumeroOficial(nombre, candidatos) {
   const nombreNorm = sinGuiones(nombre);
   let pool = candidatos;
+  const numeroCitado = /\d+\/\d{4}/.exec(nombre);
+  const rangos = numeroCitado && rangosCitados(nombre, numeroCitado[0]);
+  const delRango = rangos ? candidatos.filter((x) => rangos.includes(sinGuiones(x.rango))) : [];
   const porRango = candidatos.filter((x) => x.rango && nombreNorm.includes(sinGuiones(x.rango)));
-  if (porRango.length) {
+  if (delRango.length) pool = delRango;
+  else if (porRango.length) {
     const maxLen = Math.max(...porRango.map((x) => sinGuiones(x.rango).length));
     pool = porRango.filter((x) => sinGuiones(x.rango).length === maxLen);
   }
@@ -1128,10 +1311,10 @@ async function resolverNorma(nombre, contexto) {
     // 9 resultados). Se pide el máximo que admite la API (50).
     const r = await buscarNormas({ numero_oficial: numero[1], limite: 50 });
     if (r.length) {
-      const rango = rangoEspecificoCitado(local, numero[1]);
-      if (rango && !r.some((x) => sinGuiones(x.rango) === rango)) {
+      const rangos = rangosCitados(local, numero[1]);
+      if (rangos && !r.some((x) => rangos.includes(sinGuiones(x.rango)))) {
         return sinElegir(`búsqueda por número oficial ${numero[1]}`, r,
-          `Hay normas con el número oficial ${numero[1]}, pero ninguna de las halladas tiene el rango citado («${rango}»).`);
+          `Hay normas con el número oficial ${numero[1]}, pero ninguna de las halladas tiene el rango citado («${rangos.join('» o «')}»).`);
       }
       const { elegido, alternativas, fecha } = elegirPorNumeroOficial(local, r);
       const origen = `búsqueda por número oficial ${numero[1]}${fecha ? ` y fecha (${fecha})` : ''}`;
@@ -1154,12 +1337,14 @@ async function resolverNorma(nombre, contexto) {
       return res;
     }
   }
-  const atajo = buscarAtajo(local);
+  const atajo = buscarAtajo(nombre) || (local !== nombre ? buscarAtajo(local) : null);
   if (atajo) {
     try {
       const ficha = await fichaNorma(atajo.id);
       return { ...ficha, origen: `atajo (${atajo.via})` };
     } catch (e) {
+      // Solo un 404 dice que el id ya no vale; sin red, «art. 14 CE» salía como norma no localizada (25/12/2026).
+      if (e.status !== 404) throw e;
       log(`[aviso] atajo caducado para "${atajo.via}" -> ${atajo.id}: ${e.message}`);
     }
   }
@@ -1407,6 +1592,11 @@ function tagSimple(xml, nombre) {
 /** Ficha, análisis y texto completo de una sentencia del TC a partir de su BOE-A-AAAA-N. */
 async function textoSentenciaTC(id) {
   const xml = await apiXML(`/diario_boe/xml.php?id=${encodeURIComponent(id)}`);
+  // Un id inexistente responde 200 con <error>, como en el BORME.
+  if (!/<documento\b/.test(xml) || !tagSimple(xml, 'identificador')) {
+    const desc = tagSimple(xml, 'descripcion');
+    throw new ApiError(404, `${id} no existe en el BOE${desc ? ` (${desc.replace(/\.$/, '')})` : ''}.`);
+  }
 
   const materias = [];
   const reMateria = /<materia\b[^>]*>([\s\S]*?)<\/materia>/gi;
@@ -1447,6 +1637,27 @@ async function textoSentenciaTC(id) {
     referencias_a_normas_anteriores: referencias,
     texto: textos.join('\n\n').trim() || null,
   };
+}
+
+/**
+ * Resolución del TC con estado explícito (herramienta boe_tc_texto_sentencia): `xml.php` sirve cualquier documento
+ * del BOE, así que se rechaza lo que no sea una sentencia o un auto del Tribunal Constitucional.
+ */
+async function sentenciaTC(id) {
+  const ref = String(id || '').trim().toUpperCase();
+  if (!/^BOE-[A-Z]-\d{4}-\d{1,6}$/.test(ref)) return { estado: 'NO_RESUELTA', id: ref || null, detalle: 'El identificador debe tener la forma BOE-A-AAAA-N, tal como lo devuelve boe_tc_buscar_sentencias.' };
+  let f;
+  try {
+    f = await textoSentenciaTC(ref);
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 404)) throw e;
+    return { estado: 'NO_RESUELTA', id: ref, detalle: `En el BOE no hay ningún documento ${ref}. Búscala con boe_tc_buscar_sentencias.` };
+  }
+  const rango = norm(f.rango);
+  if (!/tribunal constitucional/.test(norm(f.organo)) || !/^(?:sentencia|auto)$/.test(rango)) {
+    return { estado: 'NO_RESUELTA', id: f.id, detalle: `${f.id} existe en el BOE, pero no es una sentencia ni un auto del Tribunal Constitucional: es "${f.rango || 'rango no indicado'}" de "${f.organo || 'órgano no indicado'}". No lo cites como jurisprudencia constitucional.` };
+  }
+  return { estado: f.texto ? 'OK' : 'SIN_TEXTO', ...f, ...(f.texto ? {} : { detalle: 'El BOE no da el texto de esta resolución en XML: léela en "url_pdf".' }) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1950,17 +2161,53 @@ function valoresSparql(data) {
 // 0,1 s al repetirla (medido el 03/11/2026). Primer intento corto y un reintento.
 const UE_BUSQUEDA_TIMEOUT_MS = 15000;
 
-async function sparqlUE(consulta, ttlMsDisco, { timeoutMs = 30000, reintentarTimeout = false } = {}) {
+const UE_DUDOSA_TTL_MS = 60 * 1000;
+let esperaReintentoUE = 1000;
+
+/**
+ * GET a CELLAR. Su cortafuegos contesta 202 sin cuerpo cuando recibe muchas consultas seguidas (visto el
+ * 25/12/2026): no es una respuesta, y leída como tal daba «sin artículos» o «no existe» y se guardaba días.
+ */
+async function pedirUE(ruta, accept, timeoutMs) {
+  const res = await httpGet(ruta, accept, 0, UE_HOST, timeoutMs);
+  if (res.status === 202) {
+    throw new ApiError(503, 'La Oficina de Publicaciones de la UE está limitando las consultas automáticas y no ha respondido. Espera unos minutos y prueba de nuevo.');
+  }
+  return res;
+}
+
+/**
+ * Consulta SPARQL. CELLAR da a veces una respuesta incompleta con código 200 (C-29/25: 1 fila de 3, solo la obra
+ * duplicada; repetida minutos después, completa). Una respuesta vacía nunca se guarda en disco, y la que `dudosa`
+ * señala se pide otra vez y, si sigue igual, se recuerda solo un minuto.
+ */
+async function sparqlUE(consulta, ttlMsDisco, { timeoutMs = 30000, reintentarTimeout = false, dudosa = null } = {}) {
   const reqPath = `${UE_SPARQL_PATH}?query=${encodeURIComponent(consulta)}`;
   const key = 'Q' + UE_HOST + reqPath;
   const mem = cacheGet(key);
   if (mem) return mem;
+  const esDudosa = (f) => !f.length || Boolean(dudosa && dudosa(f));
   const disco = ttlMsDisco > 0 ? cacheDiskGet(key, ttlMsDisco) : null;
-  if (disco) { cacheSet(key, disco); return disco; }
+  if (disco && !esDudosa(disco)) { cacheSet(key, disco); return disco; }
+  let filas = await pedirSparqlUE(reqPath, timeoutMs, reintentarTimeout);
+  if (dudosa && esDudosa(filas)) {
+    await new Promise((r) => setTimeout(r, esperaReintentoUE));
+    // El espacio final evita recibir la misma respuesta de una caché intermedia.
+    filas = await pedirSparqlUE(`${reqPath}%20`, timeoutMs, reintentarTimeout);
+  }
+  if (esDudosa(filas)) cache.set(key, { t: Date.now() - MEM_TTL_MS + UE_DUDOSA_TTL_MS, v: filas });
+  else {
+    cacheSet(key, filas);
+    if (ttlMsDisco > 0) cacheDiskSet(key, filas);
+  }
+  return filas;
+}
+
+async function pedirSparqlUE(reqPath, timeoutMs, reintentarTimeout) {
   let res;
   for (let intento = 1; ; intento++) {
     try {
-      res = await httpGet(reqPath, 'application/sparql-results+json', 0, UE_HOST, timeoutMs);
+      res = await pedirUE(reqPath, 'application/sparql-results+json', timeoutMs);
       // 503 «Web Site Under Maintenance» pasajero (visto el 03/11/2026): un reintento.
       if ([502, 503, 504].includes(res.status) && intento < 2) { await new Promise((r) => setTimeout(r, 1000)); continue; }
       break;
@@ -1975,16 +2222,15 @@ async function sparqlUE(consulta, ttlMsDisco, { timeoutMs = 30000, reintentarTim
     }
   }
   if (res.status >= 400) throw new ApiError(res.status, `${UE_HOST} respondió ${res.status}. ${String(res.body).slice(0, 200)}`);
-  let filas;
   try {
-    filas = valoresSparql(JSON.parse(res.body));
+    return valoresSparql(JSON.parse(res.body));
   } catch (e) {
     throw new ApiError(502, `${UE_HOST} no devolvió JSON válido.`);
   }
-  cacheSet(key, filas);
-  if (ttlMsDisco > 0) cacheDiskSet(key, filas);
-  return filas;
 }
+
+/** Para las consultas en que una respuesta vacía se leería como «no existe»: se repite antes de creerla. */
+const VACIA_DUDOSA_UE = { dudosa: (filas) => !filas.length };
 
 const PREFIJO_CDM = 'PREFIX cdm: <http://publications.europa.eu/ontology/cdm#>\n';
 
@@ -2071,6 +2317,94 @@ function finDeVigenciaUE(fin) {
   return fin && !/^9999/.test(fin) ? fmtFecha(fin.slice(0, 10).replace(/-/g, '')) : null;
 }
 
+/**
+ * Vigencia de un acto. CELLAR guarda varias fechas de fin por acto (una por cada derogación parcial, y 9999-12-31
+ * si alguna parte sigue abierta) y mantiene `in-force` a 1 mientras quede algún efecto transitorio: la Directiva
+ * 2008/48/CE, derogada desde el 20/11/2026, sigue a 1 (25/12/2026). La fecha sola no basta: también la llevan
+ * actos en vigor con un artículo derogado (Directiva 2011/83/UE, Reglamento 1/2003).
+ * @param {{vigor: boolean|null, fines: string[]}} datos  fines en AAAA-MM-DD
+ * @param {{por: string, desde: string, varias: boolean}|null} derogacion  ver derogacionesUE
+ */
+function vigenciaUE({ vigor, fines }, derogacion) {
+  const hoy = hoyISO();
+  const fechas = [...new Set(fines.filter(Boolean).map((f) => f.slice(0, 10)))].sort();
+  const abierta = fechas.some((f) => /^9999/.test(f));
+  const cerradas = fechas.filter((f) => !/^9999/.test(f));
+  const ultima = cerradas[cerradas.length - 1] || null;
+  const pasadas = cerradas.filter((f) => f < hoy);
+  if (vigor === false) return { en_vigor: false, fin_de_vigencia: finDeVigenciaUE(pasadas[pasadas.length - 1] || ultima) };
+  const cellar = vigor ? 'CELLAR aún marca este acto como en vigor' : 'CELLAR no dice si este acto está en vigor';
+  if (derogacion && !derogacion.varias) {
+    const fin = new Date(Date.parse(derogacion.desde) - 86400000).toISOString().slice(0, 10);
+    return {
+      en_vigor: false,
+      fin_de_vigencia: finDeVigenciaUE(fin),
+      en_vigor_segun_cellar: vigor,
+      derogada_por: derogacion.por,
+      aviso_vigencia: `${cellar}, pero consta derogado por ${derogacion.por} desde el ${finDeVigenciaUE(derogacion.desde)}. Puede seguir aplicándose a situaciones anteriores: mira las disposiciones transitorias del acto que lo deroga.`,
+    };
+  }
+  if (cerradas.length && !abierta && ultima < hoy) {
+    return {
+      en_vigor: false,
+      fin_de_vigencia: finDeVigenciaUE(ultima),
+      en_vigor_segun_cellar: vigor,
+      aviso_vigencia: `${cellar}, pero su fecha de fin de vigencia (${finDeVigenciaUE(ultima)}) ya ha pasado.`,
+    };
+  }
+  return {
+    en_vigor: vigor,
+    fin_de_vigencia: abierta ? null : finDeVigenciaUE(ultima),
+    ...(derogacion ? {
+      aviso_vigencia: `${cellar}, pero también consta una derogación por ${derogacion.por} desde el ${finDeVigenciaUE(derogacion.desde)}, que puede ser solo parcial porque este acto modifica varios. Compruébalo en EUR-Lex antes de darlo por vigente.`,
+    } : {}),
+  };
+}
+
+/** ¿Hay que mirar si un acto que CELLAR da en vigor está derogado? Solo si alguna de sus fechas de fin ya pasó. */
+function vigenciaDudosaUE(vigor, fines) {
+  const hoy = hoyISO();
+  return vigor !== false && fines.some((f) => f && f.slice(0, 10) < hoy);
+}
+
+/**
+ * Derogación expresa y completa, ya efectiva, de cada acto: Map celex → { por, desde, varias }. Se descartan las que
+ * CELLAR anota con artículos concretos. `varias`: el acto modifica dos o más, y ahí CELLAR anota como completas
+ * derogaciones que no lo son (Directiva 2006/43/CE por la 2013/34/UE): con eso solo no se afirma que esté derogado.
+ */
+async function derogacionesUE(celexes) {
+  const validos = [...new Set(celexes)].filter((c) => RE_CELEX_UE.test(c));
+  const out = new Map();
+  if (!validos.length) return out;
+  const filas = await sparqlUE(
+    `${PREFIJO_CDM}PREFIX owl: <http://www.w3.org/2002/07/owl#>
+PREFIX annot: <http://publications.europa.eu/ontology/annotation#>
+SELECT DISTINCT ?celex ?por ?desde ?parte ?modifica WHERE {
+  VALUES ?celex { ${validos.map((c) => `"${c}"${XSD_STRING}`).join(' ')} }
+  ?w cdm:resource_legal_id_celex ?celex .
+  ?a owl:annotatedProperty cdm:resource_legal_repeals_resource_legal ; owl:annotatedTarget ?w ; owl:annotatedSource ?r ; annot:start_of_validity ?desde .
+  ?r cdm:resource_legal_id_celex ?por .
+  OPTIONAL { ?a annot:reference_to_modified_location ?parte }
+  OPTIONAL { ?w cdm:resource_legal_amends_resource_legal ?modifica }
+}`,
+    FICHA_TTL_MS
+  );
+  const hoy = hoyISO();
+  for (const celex of validos) {
+    const suyas = filas.filter((f) => f.celex === celex);
+    const parciales = new Set(suyas.filter((f) => f.parte).map((f) => f.por));
+    const completas = suyas
+      .map((f) => ({ por: f.por, desde: String(f.desde || '').slice(0, 10).replace(/\//g, '-') }))
+      .filter((f) => RE_CELEX_UE.test(f.por || '') && !parciales.has(f.por) && /^\d{4}-\d{2}-\d{2}$/.test(f.desde) && f.desde <= hoy)
+      .sort((a, b) => a.desde.localeCompare(b.desde));
+    if (!completas.length) continue;
+    out.set(celex, { ...completas[0], varias: new Set(suyas.map((f) => f.modifica).filter(Boolean)).size > 1 });
+  }
+  return out;
+}
+
+const vigorCellarUE = (v) => (v === undefined || v === null ? null : v === '1' || v === 'true');
+
 /** Ficha de un acto (por CELEX ya validado): títulos en castellano e inglés, fecha, vigor, versiones y modificaciones. */
 async function fichaActoUE(celexBase) {
   const p = partesCelex(celexBase);
@@ -2083,7 +2417,8 @@ async function fichaActoUE(celexBase) {
   OPTIONAL { ?w cdm:resource_legal_date_end-of-validity ?fin }
   OPTIONAL { ?e cdm:expression_belongs_to_work ?w ; cdm:expression_uses_language ?lang ; cdm:expression_title ?titulo .
     FILTER(?lang IN (<${LENGUA_UE}SPA>, <${LENGUA_UE}ENG>)) } }`,
-    FICHA_TTL_MS
+    FICHA_TTL_MS,
+    VACIA_DUDOSA_UE
   );
   if (!filas.length) return null;
   const titulos = {};
@@ -2093,7 +2428,8 @@ async function fichaActoUE(celexBase) {
   const versiones = await sparqlUE(
     PREFIJO_CDM +
       `SELECT DISTINCT ?celex WHERE { ?w cdm:resource_legal_id_celex ${lit} . ?c cdm:act_consolidated_based_on_resource_legal ?w ; cdm:resource_legal_id_celex ?celex . }`,
-    FICHA_TTL_MS
+    FICHA_TTL_MS,
+    VACIA_DUDOSA_UE // sin versiones se daría el texto original como el que rige
   );
   const modificaciones = await sparqlUE(
     PREFIJO_CDM +
@@ -2106,14 +2442,15 @@ async function fichaActoUE(celexBase) {
     .map((v) => partesCelex(v.celex))
     .filter((v) => v && v.sector === '0' && v.version)
     .sort((a, b) => a.version.localeCompare(b.version));
-  const vigor = f0.vigor === undefined ? null : f0.vigor === '1' || f0.vigor === 'true';
+  const vigor = vigorCellarUE(f0.vigor);
+  const fines = filas.map((f) => f.fin).filter(Boolean);
+  const derogacion = vigenciaDudosaUE(vigor, fines) ? (await derogacionesUE([p.base])).get(p.base) : null;
   return {
     celex: p.base,
     tipo: NOMBRE_TIPO_UE[p.tipo],
     titulos,
     fecha_documento: f0.fecha ? fmtFecha(f0.fecha.replace(/-/g, '')) : null,
-    en_vigor: vigor,
-    fin_de_vigencia: finDeVigenciaUE(f0.fin),
+    vigencia: vigenciaUE({ vigor, fines }, derogacion),
     versiones_consolidadas: consolidadas.map((v) => ({ celex: v.celex, desde: fmtFecha(v.version), futura: v.version > hoy })),
     modificada_por: modificaciones.map((m) => m.celex).filter((c) => RE_CELEX_UE.test(c)).sort(),
   };
@@ -2148,7 +2485,8 @@ async function documentoUE(celex, idioma) {
       `SELECT DISTINCT ?e ?tipo WHERE { ?w cdm:resource_legal_id_celex "${celex}"${XSD_STRING} .
   ?e cdm:expression_belongs_to_work ?w ; cdm:expression_uses_language <${LENGUA_UE}${L.codigo}> .
   ?m cdm:manifestation_manifests_expression ?e ; cdm:manifestation_type ?tipo . FILTER(STR(?tipo) IN ("xhtml", "html")) }`,
-    UE_TEXTO_TTL_MS
+    UE_TEXTO_TTL_MS,
+    VACIA_DUDOSA_UE
   );
   const validas = filas.filter((f) => f.e && /^https?:\/\/publications\.europa\.eu\/resource\/cellar\/[0-9a-f-]+\.\d+$/i.test(f.e));
   const elegida = validas.find((f) => f.tipo === 'xhtml') || validas[0];
@@ -2156,10 +2494,13 @@ async function documentoUE(celex, idioma) {
   return { ruta: new URL(elegida.e).pathname, accept: elegida.tipo === 'xhtml' ? 'application/xhtml+xml' : 'text/html' };
 }
 
-// Fin del cuerpo de un artículo: siguiente artículo o el siguiente elemento de estructura
-// (capítulo, sección, anexo, fórmula final, notas al pie).
-const RE_CABECERA_ART_UE = /<p\b[^>]*class="(?:oj-ti-art|title-article-norm)"[^>]*>([\s\S]*?)<\/p>/g;
-const RE_FIN_ART_UE = /class="(?:oj-ti-section-\d|oj-final|oj-note|oj-doc-end|title-division-\d|separator-annex|title-annex-\d|final|footnote)"|<hr\b/;
+// Cabecera de artículo, y elementos de estructura que cierran el cuerpo del anterior (capítulo, sección,
+// anexo, fórmula final). Las notas al pie (oj-note) NO lo cierran: las del acto van tras un <hr>, y las que
+// aparecen dentro de un artículo son del texto que ese artículo inserta en otra norma (25/12/2026).
+const RE_CLASE_ART_UE = /class="(?:oj-ti-art|title-article-norm)"/;
+const RE_CLASE_ART_CITADO_UE = /class="title-article-quoted"/;
+const RE_CLASE_FIN_UE = /class="(oj-ti-section-\d|oj-final|oj-doc-end|title-division-\d|separator-annex|title-annex-\d|final|footnote)"/;
+const RE_COMILLA_INICIAL_UE = /^\s*[«"“”„‘’'‚]/;
 const RE_SUBTITULO_ART_UE = /^\s*(?:<\/?div[^>]*>\s*)*<p\b[^>]*class="(?:oj-sti-art|stitle-article-norm)"[^>]*>([\s\S]*?)<\/p>/;
 
 function limpiarTextoUE(html) {
@@ -2177,44 +2518,133 @@ function limpiarTextoUE(html) {
     .trim();
 }
 
-/** Artículos de un XHTML de CELLAR (original "oj-*" o consolidado "*-norm"): [{ numero, titulo, texto }]. */
+/** ¿Queda una comilla « sin cerrar en este tramo? */
+function comillaAbiertaUE(html) {
+  return (html.match(/«|&laquo;/g) || []).length > (html.match(/»|&raquo;/g) || []).length;
+}
+
+/** Número de un rótulo «Artículo 5 bis» (o «“Artículo 5 bis»), o null. */
+function numeroRotuloUE(rotulo) {
+  const m = /^[\s«"“”„‘’'‚]*(?:art[íi]culo|article)\s+(.+)$/i.exec(rotulo.replace(/\s+/g, ' '));
+  return m ? m[1].trim() : null;
+}
+
+/**
+ * Recorre las etiquetas y devuelve las cabeceras de artículo, con su contenedor, y los cierres de estructura
+ * que están fuera de tablas. En CELLAR cada artículo propio va en su <div id="art_N">; los que un acto
+ * modificativo inserta o sustituye en otra norma van en una tabla, en un <div id="016A">, o entre comillas.
+ */
+function estructuraXhtmlUE(html) {
+  const cabeceras = [];
+  const cierres = [];
+  const divs = [];
+  let tabla = 0;
+  const re = /<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const [todo, cierra, nombre, atributosTag] = m;
+    const etiqueta = nombre.toLowerCase();
+    if (etiqueta === 'table') tabla = Math.max(0, tabla + (cierra ? -1 : 1));
+    if (etiqueta === 'div' && cierra) {
+      const d = divs.pop();
+      if (d && d.cabecera) d.cabecera.finContenedor = m.index;
+      continue;
+    }
+    if (cierra) continue;
+    if (etiqueta === 'div' && !/\/\s*$/.test(atributosTag)) divs.push({ id: (/\bid="([^"]*)"/.exec(atributosTag) || [])[1] || null, cabecera: null });
+    const citado = RE_CLASE_ART_CITADO_UE.test(atributosTag);
+    if (etiqueta === 'p' && (citado || RE_CLASE_ART_UE.test(atributosTag))) {
+      const fin = html.indexOf('</p>', re.lastIndex);
+      if (fin < 0) break;
+      const contenedor = [...divs].reverse().find((d) => d.id) || null;
+      const c = { ini: m.index, fin: fin + 4, rotulo: limpiarTextoUE(html.slice(m.index + todo.length, fin)), tabla, contenedor: contenedor && contenedor.id, citado, original: !citado && /oj-ti-art/.test(atributosTag), finContenedor: null };
+      if (contenedor && /^art_/.test(contenedor.id) && !contenedor.cabecera && !citado) contenedor.cabecera = c;
+      cabeceras.push(c);
+      re.lastIndex = c.fin;
+      continue;
+    }
+    const clase = RE_CLASE_FIN_UE.exec(atributosTag);
+    if (tabla === 0 && (clase || etiqueta === 'hr')) cierres.push({ pos: m.index, clase: clase ? clase[1] : 'hr' });
+  }
+  return { cabeceras, cierres };
+}
+
+/** De las cabeceras de un acto, las de sus propios artículos (no las del texto que inserta en otra norma). */
+function cabecerasPropiasUE(html, cabeceras) {
+  const propias = [];
+  let ultimo = 0;
+  for (const c of cabeceras) {
+    if (c.citado || c.tabla > 0 || /^\d{3}[A-Z]*$/.test(c.contenedor || '')) continue;
+    if (RE_COMILLA_INICIAL_UE.test(c.rotulo)) continue;
+    const numero = numeroRotuloUE(c.rotulo) || '';
+    const enArticulo = /^art_/.test(c.contenedor || '');
+    // Sin contenedores: dentro de un texto entrecomillado, la comilla de apertura solo está al principio.
+    const previa = propias[propias.length - 1];
+    if (c.original && !enArticulo && previa && numero !== String(ultimo + 1) && comillaAbiertaUE(html.slice(previa.fin, c.ini))) continue;
+    if (/^\d+$/.test(numero)) ultimo = Number(numero);
+    propias.push(c);
+  }
+  return propias;
+}
+
+/**
+ * Artículos de un XHTML de CELLAR (original "oj-*" o consolidado "*-norm"): [{ numero, titulo, texto }].
+ * `insertados` lleva los números de los artículos que el acto inserta o sustituye en otras normas.
+ */
 function articulosXhtmlUE(html) {
   const cuerpo = String(html);
-  const cabeceras = [];
-  let m;
-  RE_CABECERA_ART_UE.lastIndex = 0;
-  while ((m = RE_CABECERA_ART_UE.exec(cuerpo))) cabeceras.push({ ini: m.index, fin: RE_CABECERA_ART_UE.lastIndex, rotulo: limpiarTextoUE(m[1]) });
-  if (!cabeceras.length) return articulosHtmlAntiguoUE(cuerpo);
+  const { cabeceras, cierres } = estructuraXhtmlUE(cuerpo);
+  if (!cabeceras.some((c) => !c.citado)) return articulosHtmlAntiguoUE(cuerpo);
+  const propias = cabecerasPropiasUE(cuerpo, cabeceras);
   const out = [];
-  cabeceras.forEach((c, i) => {
-    const num = /^(?:art[íi]culo|article)\s+(.+)$/i.exec(c.rotulo.replace(/\s+/g, ' '));
-    if (!num) return;
-    let resto = cuerpo.slice(c.fin, i + 1 < cabeceras.length ? cabeceras[i + 1].ini : cuerpo.length);
+  propias.forEach((c, i) => {
+    const numero = numeroRotuloUE(c.rotulo);
+    if (!numero) return;
+    let hasta = i + 1 < propias.length ? propias[i + 1].ini : cuerpo.length;
+    if (c.finContenedor !== null) {
+      // El contenedor acota el artículo entero: dentro solo lo cierra la fórmula final.
+      hasta = Math.min(hasta, c.finContenedor);
+      const f = cierres.find((x) => x.pos > c.fin && x.pos < hasta && /^oj-(?:final|doc-end)$/.test(x.clase));
+      if (f) hasta = f.pos;
+    } else {
+      // Un capítulo entrecomillado es texto que se inserta en otra norma, no el fin del artículo.
+      const f = cierres.find((x) => x.pos > c.fin && x.pos < hasta && !(/^(?:oj-ti-section|title-division)/.test(x.clase) && comillaAbiertaUE(cuerpo.slice(c.fin, cuerpo.indexOf('</p>', x.pos)))));
+      if (f) hasta = f.pos;
+    }
+    let resto = cuerpo.slice(c.fin, hasta);
     let titulo = null;
     const st = RE_SUBTITULO_ART_UE.exec(resto);
     if (st) {
       titulo = limpiarTextoUE(st[1]) || null;
       resto = resto.slice(st[0].length);
     }
-    const corte = resto.search(RE_FIN_ART_UE);
-    if (corte >= 0) resto = resto.slice(0, corte);
-    out.push({ numero: num[1].trim(), titulo, texto: limpiarTextoUE(resto) });
+    out.push({ numero, titulo, texto: limpiarTextoUE(resto) });
   });
+  const insertados = cabeceras.filter((c) => !propias.includes(c)).map((c) => numeroRotuloUE(c.rotulo)).filter(Boolean);
+  if (insertados.length) out.insertados = [...new Set(insertados)];
   return out;
 }
 
 // HTML antiguo de EUR-Lex (actos anteriores a ~2010, p. ej. la Directiva 95/46/CE):
 // sin clases, cada artículo es un párrafo "<p>Artículo 2 </p>" y, si tiene título,
 // el párrafo siguiente ("<p>Definiciones</p>").
-const RE_CABECERA_ART_UE_ANTIGUA = /<p\b[^>]*>\s*((?:Art[íi]culo|Article)\s+\d+(?:\s*(?:bis|ter|quater|[a-z]))?)\s*<\/p>/gi;
+const RE_CABECERA_ART_UE_ANTIGUA = /<p\b[^>]*>(\s*[«"“”„‘’']?\s*(?:Art[íi]culo|Article)\s+\d+(?:\s*(?:bis|ter|quater|[a-z]+ies|[a-z]))?)\s*<\/p>/gi;
 const RE_FIN_ART_UE_ANTIGUO = /<p\b[^>]*>\s*(?:Hecho en|Done at)\b|<hr\b|<p\b[^>]*>\s*(?:ANEXO|ANNEX)\b/i;
 
 function articulosHtmlAntiguoUE(cuerpo) {
   const cabeceras = [];
+  const insertados = [];
   let m;
   RE_CABECERA_ART_UE_ANTIGUA.lastIndex = 0;
-  while ((m = RE_CABECERA_ART_UE_ANTIGUA.exec(cuerpo))) cabeceras.push({ ini: m.index, fin: RE_CABECERA_ART_UE_ANTIGUA.lastIndex, rotulo: m[1] });
-  return cabeceras.map((c, i) => {
+  while ((m = RE_CABECERA_ART_UE_ANTIGUA.exec(cuerpo))) {
+    const previa = cabeceras[cabeceras.length - 1];
+    const numero = numeroRotuloUE(m[1]);
+    // Entrecomillado, o dentro de un texto entrecomillado que aún no se ha cerrado: es de otra norma.
+    const siguiente = previa && numero === String(parseInt(numeroRotuloUE(previa.rotulo), 10) + 1);
+    if (RE_COMILLA_INICIAL_UE.test(m[1]) || (previa && !siguiente && comillaAbiertaUE(cuerpo.slice(previa.fin, m.index)))) { insertados.push(numero); continue; }
+    cabeceras.push({ ini: m.index, fin: RE_CABECERA_ART_UE_ANTIGUA.lastIndex, rotulo: m[1].trim() });
+  }
+  const out = cabeceras.map((c, i) => {
     let resto = cuerpo.slice(c.fin, i + 1 < cabeceras.length ? cabeceras[i + 1].ini : cuerpo.length);
     const corte = resto.search(RE_FIN_ART_UE_ANTIGUO);
     if (corte >= 0) resto = resto.slice(0, corte);
@@ -2226,28 +2656,34 @@ function articulosHtmlAntiguoUE(cuerpo) {
     }
     return { numero: c.rotulo.replace(/^\S+\s+/, '').trim(), titulo, texto: limpiarTextoUE(resto) };
   });
+  if (insertados.length) out.insertados = [...new Set(insertados)];
+  return out;
 }
 
 /** "Artículo 17", "art. 17.1", "4 bis" -> "17" / "4 bis" (normalizado para comparar). */
 function claveArticuloUE(s) {
   const t = norm(String(s || '').replace(/^\s*(?:art[íi]culos?|articles?|arts?\.?)\s*/i, ''));
-  const m = /^(\d+)(?:\s*(bis|ter|quater|quinquies|sexies|septies|octies|[a-z]\b))?/.exec(t);
+  const m = /^(\d+)(?:\s*(bis|ter|quater|[a-z]+ies|[a-z])\b)?/.exec(t); // hasta «45 terdecies» (Reglamento 910/2014)
   return m ? (m[2] ? `${m[1]} ${m[2]}` : m[1]) : t;
 }
 
 async function articulosDocumentoUE(celex, idioma) {
-  const key = `UEART|${celex}|${idioma}`;
+  // UEART2 (25/12/2026): las copias con la clave UEART tienen artículos cortados o de otra norma.
+  const key = `UEART2|${celex}|${idioma}`;
   const mem = cacheGet(key);
   if (mem) return mem;
   const disco = cacheDiskGet(key, UE_TEXTO_TTL_MS);
   if (disco) { cacheSet(key, disco); return disco; }
   const doc = await documentoUE(celex, idioma);
   if (!doc) return null;
-  const { status, body } = await httpGet(doc.ruta, doc.accept, 0, UE_HOST);
+  const { status, body } = await pedirUE(doc.ruta, doc.accept);
   if (status >= 400) throw new ApiError(status, `${UE_HOST} respondió ${status} al pedir el texto de ${celex}.`);
-  const r = { celex, articulos: articulosXhtmlUE(body) };
+  if (/<html\b/i.test(body) && !/<\/html>\s*$/i.test(body)) throw new ApiError(502, `${UE_HOST} ha devuelto incompleto el texto de ${celex}. Prueba de nuevo más tarde.`);
+  const articulos = articulosXhtmlUE(body);
+  const r = { celex, articulos, ...(articulos.insertados ? { insertados: articulos.insertados } : {}) };
   cacheSet(key, r);
-  cacheDiskSet(key, r);
+  // Sin artículos (la hoja de un acto derogado, pero también una página de error con código 200): solo en memoria.
+  if (articulos.length) cacheDiskSet(key, r);
   return r;
 }
 
@@ -2265,8 +2701,7 @@ function cabeceraUE(ficha, idioma) {
     titulo: ficha.titulos[idioma] || null,
     ...(idioma !== 'es' && ficha.titulos.es ? { titulo_es: ficha.titulos.es } : {}),
     fecha_documento: ficha.fecha_documento,
-    en_vigor: ficha.en_vigor,
-    fin_de_vigencia: ficha.fin_de_vigencia,
+    ...ficha.vigencia,
     ...enlacesUE(ficha.celex, idioma),
   };
 }
@@ -2278,7 +2713,7 @@ async function fichaNormaUE(norma, idiomaPedido) {
   if (!ficha) return { estado: 'NO_RESUELTA', idioma, detalle: noResueltaUE(norma) };
   const vigente = versionVigenteUE(ficha);
   return {
-    estado: ficha.en_vigor === false ? 'NORMA_NO_VIGENTE' : 'OK',
+    estado: ficha.vigencia.en_vigor === false ? 'NORMA_NO_VIGENTE' : 'OK',
     idioma,
     resuelta_por: ficha.resuelta_por,
     ...cabeceraUE(ficha, idioma),
@@ -2293,11 +2728,25 @@ function noResueltaUE(norma) {
   return `No he localizado en CELLAR (EUR-Lex) ningún acto que corresponda a "${norma}". Cita el tipo y el número tal como aparecen en el DOUE (p. ej. "Reglamento (UE) 2016/679", "Directiva 95/46/CE", "Reglamento (CE) n.º 44/2001") o el número CELEX. Los Tratados y la Carta de Derechos Fundamentales no están cubiertos.`;
 }
 
+const MS_VERSION_INICIAL_UE = 60 * 86400000;
+
+/**
+ * ¿La única versión consolidada es la inicial del acto (Reglamento 2022/2065: 02022R2065-20221027), igual que el
+ * original salvo correcciones de errores? Dos señales, porque CELLAR puede callar una modificación: no consta
+ * ninguna y la versión es de los 60 días siguientes a la fecha del acto.
+ */
+function soloVersionInicialUE(ficha, pasadas) {
+  const ms = (f) => { const [d, mes, a] = String(f || '').split('/'); return Date.parse(`${a}-${mes}-${d}`); };
+  return pasadas.length === 1 && !ficha.modificada_por.length && ms(pasadas[0].desde) - ms(ficha.fecha_documento) <= MS_VERSION_INICIAL_UE;
+}
+
 /**
  * Articulado que rige hoy en un idioma: la última versión consolidada con texto o,
- * si no hay ninguna, el original. Si el documento no existe en ese idioma se dice,
- * nunca se sirve otro idioma en su lugar. Devuelve { ficha, base, doc, version,
- * consolidada } o { ficha, fallo } con el estado que hay que devolver.
+ * si no hay ninguna, el original. Nunca se sirve otro idioma en su lugar. Si CELLAR
+ * no da el texto de la última versión (no lo tiene, o responde incompleto: el Reglamento
+ * 2017/745 lo daba o no con segundos de diferencia, 25/12/2026), se da la anterior o el
+ * original, diciéndolo en `aviso_version`, y con `version_comprobada: false` si puede no
+ * ser el que rige. Devuelve { ficha, base, doc, version, consolidada } o { ficha, fallo }.
  */
 async function articuladoVigenteUE(norma, idioma) {
   const ficha = await resolverNormaUE(norma);
@@ -2311,23 +2760,32 @@ async function articuladoVigenteUE(norma, idioma) {
   let doc = null;
   let vigente = null;
   let sinArticulado = null;
+  let noDado = null; // la última versión consolidada, si CELLAR no da su texto
   for (const v of candidatas) {
     const d = await articulosDocumentoUE(v ? v.celex : ficha.celex, idioma);
     if (!d) {
-      if (v === pasadas[0] || (!pasadas.length && v === null)) {
-        return {
-          ficha,
-          fallo: {
-            ...base,
-            estado: 'IDIOMA_NO_DISPONIBLE',
-            detalle: `CELLAR no tiene el texto ${v ? 'consolidado ' : ''}de ${v ? v.celex : ficha.celex} en ${IDIOMAS_UE[idioma].nombre}. Puedes pedirlo en ${idioma === 'es' ? 'inglés ("en")' : 'castellano ("es")'}.`,
-          },
-        };
-      }
+      if (v && v === pasadas[0]) noDado = v;
       continue;
     }
     if (d.articulos.length) { doc = d; vigente = v; break; }
     if (!sinArticulado) sinArticulado = v ? v.celex : ficha.celex;
+  }
+  const nombre = IDIOMAS_UE[idioma].nombre;
+  const otro = idioma === 'es' ? 'en' : 'es';
+  const pedirEnOtro = otro === 'en' ? 'inglés ("en")' : 'castellano ("es")';
+  if (!doc && !sinArticulado) {
+    const enOtro = Boolean(await documentoUE(noDado ? noDado.celex : ficha.celex, otro));
+    const que = `${noDado ? 'consolidado ' : ''}de ${noDado ? noDado.celex : ficha.celex}`;
+    return {
+      ficha,
+      fallo: {
+        ...base,
+        estado: 'IDIOMA_NO_DISPONIBLE',
+        detalle: enOtro
+          ? `CELLAR no tiene el texto ${que} en ${nombre}. Puedes pedirlo en ${pedirEnOtro}.`
+          : `CELLAR no ha dado el texto ${que} ni en castellano ni en inglés. Consulta el DOUE ("url_doue") o prueba de nuevo más tarde.`,
+      },
+    };
   }
   if (!doc) {
     return { ficha, fallo: { ...base, estado: 'SIN_TEXTO', detalle: `CELLAR no devuelve articulado para ${ficha.celex} en ${IDIOMAS_UE[idioma].nombre}. Consulta el DOUE ("url_doue").` } };
@@ -2336,6 +2794,17 @@ async function articuladoVigenteUE(norma, idioma) {
     ? { version: 'texto consolidado', version_celex: vigente.celex, version_desde: vigente.desde, url_version: enlacesUE(vigente.celex, idioma).url }
     : { version: 'texto original publicado en el DOUE (sin versión consolidada)', version_celex: ficha.celex, version_desde: null };
   if (sinArticulado) version.aviso_version = `La versión ${sinArticulado} no tiene articulado (lo habitual cuando el acto ya está derogado): se muestra la última versión con texto.`;
+  if (noDado) {
+    const inicial = !vigente && soloVersionInicialUE(ficha, pasadas);
+    if (!vigente) version.version = 'texto original publicado en el DOUE';
+    if (inicial) {
+      version.aviso_version = `CELLAR no ha dado en ${nombre} el texto de la única versión consolidada (${noDado.celex}), que es la inicial: se muestra el texto original del DOUE, que puede no incluir correcciones de errores.`;
+    } else {
+      const enOtro = Boolean(await documentoUE(noDado.celex, otro));
+      version.version_comprobada = false;
+      version.aviso_version = `CELLAR no ha dado en ${nombre} el texto de la última versión consolidada (${noDado.celex}): se muestra ${vigente ? `una anterior (${vigente.celex})` : 'el texto original del DOUE'}, que puede no recoger las últimas modificaciones. No lo des como la redacción vigente. ${enOtro ? `La última sí está en ${pedirEnOtro}.` : 'Prueba de nuevo más tarde: CELLAR responde a veces incompleto.'}`;
+    }
+  }
   return { ficha, base, doc, version, consolidada: Boolean(vigente) };
 }
 
@@ -2344,9 +2813,13 @@ function respuestaArticuladoUE({ ficha, base, version, consolidada }) {
   const futuras = ficha.versiones_consolidadas.filter((v) => v.futura);
   return {
     ...base,
-    estado: ficha.en_vigor === false ? 'NORMA_NO_VIGENTE' : 'OK',
+    estado: ficha.vigencia.en_vigor === false ? 'NORMA_NO_VIGENTE' : 'OK',
     ...version,
-    nota_version: consolidada
+    nota_version: version.version_comprobada === false && consolidada
+      ? 'version_desde es la fecha de la versión consolidada que se muestra, que no es la última (ver "aviso_version").'
+      : version.version === 'texto original publicado en el DOUE'
+      ? 'Es el texto tal como se publicó en el DOUE, no el consolidado (ver "aviso_version").'
+      : consolidada
       ? 'version_desde es la fecha de la versión consolidada que rige hoy, no necesariamente la fecha en que cambió este artículo.'
       : 'No hay versión consolidada: es el texto tal como se publicó, sin las modificaciones posteriores que pueda haber (ver "modificada_por" en ue_ficha_norma).',
     ...(futuras.length ? { versiones_futuras: futuras.map((v) => v.desde) } : {}),
@@ -2365,7 +2838,8 @@ async function textoArticuloUE(norma, articulo, idiomaPedido) {
       ...a.base,
       ...a.version,
       estado: 'ARTICULO_NO_ENCONTRADO',
-      detalle: `El acto existe, pero su texto ${a.consolidada ? 'consolidado' : 'original'} no tiene ningún artículo "${articulo}" (tiene ${a.doc.articulos.length} artículos).`,
+      detalle: `El acto existe, pero su texto ${a.consolidada ? 'consolidado' : 'original'} no tiene ningún artículo "${articulo}" (tiene ${a.doc.articulos.length} artículos).${
+        (a.doc.insertados || []).some((n) => claveArticuloUE(n) === clave) ? ' Ese número es de un artículo que este acto inserta o sustituye en otra norma: cítalo por esa otra norma.' : ''}`,
     };
   }
   return {
@@ -2390,14 +2864,24 @@ async function indiceNormaUE(norma, idiomaPedido) {
   };
 }
 
+/** Con una derogación que puede ser parcial, una cita no se da por correcta: lo dice `aviso_vigencia`. */
+function sinVigenciaDudosaUE(r) {
+  if (r.en_vigor !== false && r.aviso_vigencia && ['OK', 'NORMA_VIGENTE'].includes(r.estado)) return { ...r, estado: 'ESTADO_INCIERTO' };
+  // Texto que puede no ser el último: ni el artículo está comprobado ni, si falta, se puede decir que no exista.
+  if (r.version_comprobada === false && ['OK', 'ARTICULO_NO_ENCONTRADO', 'APARTADO_A_REVISAR'].includes(r.estado)) return { ...r, estado: 'TEXTO_SIN_COMPROBAR' };
+  return r;
+}
+
 /** Verificación de una cita (para ue_verificar_cita y para boe_verificar_cita/escrito). */
-async function verificarCitaUE(norma, articulo, idiomaPedido) {
+async function verificarCitaUE(norma, articuloCitado, idiomaPedido) {
+  const citado = separarArticulo(articuloCitado);
+  const articulo = citado.base;
   if (!articulo) {
     const f = await fichaNormaUE(norma, idiomaPedido);
     if (f.estado === 'OK') f.estado = 'NORMA_VIGENTE';
-    return { fuente: FUENTE_UE, ...f };
+    return { fuente: FUENTE_UE, ...sinVigenciaDudosaUE(f) };
   }
-  return { fuente: FUENTE_UE, ...(await textoArticuloUE(norma, articulo, idiomaPedido)) };
+  return conAvisoVarios({ fuente: FUENTE_UE, ...sinVigenciaDudosaUE(conSubdivision(await textoArticuloUE(norma, articulo, idiomaPedido), citado)) }, citado);
 }
 
 // Palabras vacías: el índice de texto de CELLAR se hunde con ellas (comprobado: "las" tardó 41 s).
@@ -2465,15 +2949,15 @@ async function buscarNormasUE(p = {}) {
     ?eb cdm:expression_uses_language <${LENGUA_UE}${IDIOMAS_UE[lengua].codigo}> ; cdm:expression_belongs_to_work ?w . BIND("${lengua}" AS ?por) }`;
   const filas = await sparqlUE(
     PREFIJO_CDM +
-      `SELECT DISTINCT ?celex ?por ?titulo ?fecha ?vigor ?fin WHERE {
+      `SELECT ?celex ?por ?titulo ?fecha ?vigor (GROUP_CONCAT(DISTINCT STR(?f); separator=" ") AS ?fin) WHERE {
   ${ramas.map(rama).join('\n  UNION\n  ')}
   ?w cdm:resource_legal_id_celex ?celex ; cdm:work_date_document ?fecha .
   FILTER(STRLEN(STR(?celex)) = 10 && STRSTARTS(STR(?celex), "3")${tipo ? ` && SUBSTR(STR(?celex), 6, 1) = "${tipo}"` : ''})
   ${filtroFechas.length ? `FILTER(${filtroFechas.join(' && ')})` : ''}
   OPTIONAL { ?w cdm:resource_legal_in-force ?vigor }
-  OPTIONAL { ?w cdm:resource_legal_date_end-of-validity ?fin }
+  OPTIONAL { ?w cdm:resource_legal_date_end-of-validity ?f }
   OPTIONAL { ?e cdm:expression_belongs_to_work ?w ; cdm:expression_uses_language <${LENGUA_UE}${IDIOMAS_UE[idioma].codigo}> ; cdm:expression_title ?titulo . }
-} ORDER BY DESC(?fecha) LIMIT ${(limite + 1) * ramas.length}`,
+} GROUP BY ?celex ?por ?titulo ?fecha ?vigor ORDER BY DESC(?fecha) LIMIT ${(limite + 1) * ramas.length}`,
     BUSQUEDA_TTL_MS,
     { timeoutMs: UE_BUSQUEDA_TIMEOUT_MS, reintentarTimeout: true }
   );
@@ -2486,16 +2970,17 @@ async function buscarNormasUE(p = {}) {
     porCelex.set(f.celex, { ...f, por: [f.por] });
   }
   const todas = [...porCelex.values()];
-  const normas = todas.slice(0, limite).map((f) => ({
+  const elegidas = todas.slice(0, limite).map((f) => ({ ...f, vigor: vigorCellarUE(f.vigor), fines: String(f.fin || '').split(/\s+/).filter(Boolean) }));
+  const derogaciones = await derogacionesUE(elegidas.filter((f) => vigenciaDudosaUE(f.vigor, f.fines)).map((f) => f.celex));
+  const normas = elegidas.map((f) => ({
     celex: f.celex,
     tipo: NOMBRE_TIPO_UE[partesCelex(f.celex).tipo],
     ...(conocidoComoUE(f.celex) ? { conocido_como: conocidoComoUE(f.celex) } : {}),
     titulo: f.titulo || null,
     ...(f.titulo ? {} : { aviso_idioma: `CELLAR no tiene título en ${IDIOMAS_UE[idioma].nombre} para este acto.` }),
     fecha_documento: f.fecha ? fmtFecha(f.fecha.replace(/-/g, '')) : null,
-    en_vigor: f.vigor === undefined ? null : f.vigor === '1' || f.vigor === 'true',
-    // Sin esto, ante un acto "no vigente" Claude ponía la fecha de memoria (prueba real del 03/11/2026, Bruselas II bis).
-    fin_de_vigencia: finDeVigenciaUE(f.fin),
+    // Con fin_de_vigencia: sin ella, ante un acto "no vigente" Claude ponía la fecha de memoria (prueba real del 03/11/2026, Bruselas II bis).
+    ...vigenciaUE(f, derogaciones.get(f.celex)),
     encontrada_por: f.por.map((l) => IDIOMAS_UE[l].nombre),
     ...enlacesUE(f.celex, idioma),
   }));
@@ -2544,6 +3029,8 @@ const AVISO_TJUE =
 const RE_CELEX_TJUE = /^6(\d{4})(CJ|CO|CC|TJ|TO|TC)(\d{4})$/;
 const RE_ECLI_TJUE = /^ECLI:EU:([CT]):(\d{4}):(\d{1,5})$/;
 const RE_ASUNTO_TJUE = /^(?:asuntos?\s+)?([CT])\s*[-‑–—]\s*(\d{1,4})\s*\/\s*(\d{2})(?:\s+(P|RENV|REV|INT|DEP|OP|AJ|R|PPU))?$/i;
+// Hasta 1989 los asuntos del Tribunal de Justicia no llevaban «C-»: «asunto 6/64», que CELLAR titula «Asunto 6-64».
+const RE_ASUNTO_ANTIGUO_TJUE = /^(asuntos?\s+)?(\d{1,4})\s*[\/-]\s*(\d{2})(?:\s+(R|REV|INT|DEP|OP|AJ))?$/i;
 const TIPOS_DOC_TJUE = { CJ: 'Sentencia', TJ: 'Sentencia', CO: 'Auto', TO: 'Auto', CC: 'Conclusiones del Abogado General', TC: 'Conclusiones del Abogado General' };
 const TRIBUNALES_TJUE = { C: 'Tribunal de Justicia', T: 'Tribunal General' };
 const TJUE_MAX_CARACTERES = 12000;
@@ -2586,9 +3073,14 @@ function celexAsuntoTJUE(tribunal, anio4, numero) {
   return Object.fromEntries(Object.entries(LETRA_TIPO_TJUE).map(([tipo, letra]) => [tipo, `6${anio4}${tribunal}${letra}${n}`]));
 }
 
+/** Año de dos cifras de los asuntos sin letra (1954-1989). */
+const esAnioAntiguoTJUE = (aa) => Number(aa) >= 54 && Number(aa) <= 89;
+
 /** Asunto escrito por una persona → { asunto, base, sufijo, tribunal, anio, numero, celex: {sentencia, auto, conclusiones} } o null. */
 function parsearAsuntoTJUE(texto) {
-  const m = RE_ASUNTO_TJUE.exec(normalizarGuionesTJUE(texto));
+  const t = normalizarGuionesTJUE(texto);
+  const antiguo = RE_ASUNTO_ANTIGUO_TJUE.exec(t);
+  const m = antiguo && esAnioAntiguoTJUE(antiguo[3]) ? [t, 'C', antiguo[2], antiguo[3], antiguo[4]] : RE_ASUNTO_TJUE.exec(t);
   if (!m) return null;
   const tribunal = m[1].toUpperCase();
   const yy = Number(m[3]);
@@ -2608,7 +3100,10 @@ function asuntoDeCelexTJUE(celex) {
 function asuntoDeTituloTJUE(titulo) {
   const t = normalizarGuionesTJUE(titulo);
   const m = /Asuntos?\s+(?:acumulados\s+)?([CT]-\d+\/\d{2}[^#]*?)\.?$/i.exec(t) || /Cases?\s+([CT]-\d+\/\d{2}[^#]*?)\.?$/i.exec(t);
-  return m ? m[1].trim() : null;
+  if (m) return m[1].trim();
+  // Acumulados antiguos, sin letra («Asuntos acumulados 28 a 30-62.»): el CELEX solo lleva el primero.
+  const a = /(?:Asuntos\s+acumulados|Joined\s+cases)\s+(\d[^#]*?)\.?\s*$/i.exec(t);
+  return a && asuntosAntiguosTJUE(titulo).length ? a[1].trim() : null;
 }
 
 function tituloLegibleTJUE(titulo) {
@@ -2668,9 +3163,19 @@ async function obrasTJUE(celexes) {
   OPTIONAL { ?e cdm:expression_belongs_to_work ?w ; cdm:expression_uses_language ?lang ; cdm:expression_title ?titulo .
              FILTER(?lang IN (<${LENGUA_UE}SPA>, <${LENGUA_UE}ENG>)) }
 }`,
-    FICHA_TTL_MS
+    FICHA_TTL_MS,
+    { dudosa: obrasDudosasTJUE }
   );
   return agruparObrasTJUE(filas);
+}
+
+/**
+ * ¿Puede faltar algo en la respuesta? No hay sentencia ni auto, o de alguno solo viene la obra duplicada
+ * `do_not_index` (C-29/25, 25/12/2026: faltaban la obra buena y las conclusiones).
+ */
+function obrasDudosasTJUE(filas) {
+  const obras = agruparObrasTJUE(filas).map((o) => o.celex);
+  return !obras.some((c) => partesCelexTJUE(c).tipo !== 'conclusiones') || filas.some((f) => RE_CELEX_TJUE.test(f.celex || '') && !obras.includes(f.celex));
 }
 
 function agruparObrasTJUE(filas) {
@@ -2693,24 +3198,43 @@ function agruparObrasTJUE(filas) {
 function tituloContieneAsuntoTJUE(obra, p) {
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
   const re = new RegExp(`(?<![\\dA-Za-z])${esc(p.base)}${p.sufijo ? '\\s+' + esc(p.sufijo) : ''}(?![\\d/])`, 'i');
-  return [obra.titulos.es, obra.titulos.en].some((t) => t && re.test(normalizarGuionesTJUE(t)));
+  const antiguo = p.tribunal === 'C' && esAnioAntiguoTJUE(p.anio.slice(2));
+  return [obra.titulos.es, obra.titulos.en].some((t) => t && (re.test(normalizarGuionesTJUE(t)) || (antiguo && asuntosAntiguosTJUE(t).some((x) => (p.sufijo ? x : x.split(' ')[0]) === p.asunto.slice(2)))));
+}
+
+/**
+ * Asuntos sin letra del final de un título: «Asunto 6-64» → ['6/64']; «Asuntos acumulados 28 a 30-62» → ['28/62',
+ * '30/62'] (el año del último vale para los anteriores que no lo llevan). Solo los que el título nombra.
+ */
+function asuntosAntiguosTJUE(titulo) {
+  const m = /(?:^|[#\s])(?:Asuntos?(?:\s+acumulados)?|(?:Joined\s+)?Cases?)\s+(\d[^#]*?)\.?\s*$/i.exec(normalizarGuionesTJUE(titulo));
+  if (!m) return [];
+  const partes = [...m[1].matchAll(/(\d{1,4})(?:\s*[-/]\s*(\d{2})(?!\d))?(?:\s+(R|REV|INT|DEP|OP|AJ)(?![A-Za-z]))?/g)];
+  let anio = null;
+  return partes.reverse().map(([, numero, aa, sufijo]) => {
+    anio = aa || anio;
+    return anio && `${Number(numero)}/${anio}${sufijo ? ` ${sufijo}` : ''}`;
+  }).filter(Boolean).reverse();
 }
 
 /** Reserva: el asunto no es el CELEX propio (acumulados) → índice de texto sobre el título (diseño 2.2.4). */
 async function obrasPorTituloAsuntoTJUE(p) {
+  // Un asunto antiguo puede figurar sin la letra, con guion o con barra; se acota por fecha.
+  const antiguo = p.tribunal === 'C' && esAnioAntiguoTJUE(p.anio.slice(2));
+  const frases = antiguo ? [p.base, p.base.slice(2), p.base.slice(2).replace('/', '-')] : [p.base];
   const filas = await sparqlTJUE(
     PREFIJO_CDM +
       `SELECT DISTINCT ?celex ?w ?ecli ?fecha ?lang ?titulo WHERE {
-  ?eb cdm:expression_title ?titulo . ?titulo bif:contains '"${p.base}"' .
+  ?eb cdm:expression_title ?titulo . ?titulo bif:contains '${frases.map((f) => `"${f}"`).join(' OR ')}' .
   ?eb cdm:expression_uses_language ?lang ; cdm:expression_belongs_to_work ?w .
   FILTER(?lang IN (<${LENGUA_UE}SPA>, <${LENGUA_UE}ENG>))
   ?w cdm:resource_legal_id_celex ?celex ; cdm:work_date_document ?fecha .
   FILTER(STRLEN(STR(?celex)) = 11 && STRSTARTS(STR(?celex), "6") && SUBSTR(STR(?celex), 6, 2) IN ("CJ", "CO", "CC", "TJ", "TO", "TC"))
-  FILTER NOT EXISTS { ?w cdm:do_not_index ?x }
+  FILTER NOT EXISTS { ?w cdm:do_not_index ?x }${antiguo ? '\n  FILTER(?fecha <= "1999-12-31"^^<http://www.w3.org/2001/XMLSchema#date>)' : ''}
   OPTIONAL { ?w cdm:case-law_ecli ?ecli }
 } ORDER BY DESC(?fecha) LIMIT 30`,
     BUSQUEDA_TTL_MS,
-    { timeoutMs: UE_BUSQUEDA_TIMEOUT_MS, reintentarTimeout: true }
+    { timeoutMs: UE_BUSQUEDA_TIMEOUT_MS, reintentarTimeout: true, ...VACIA_DUDOSA_UE }
   );
   return agruparObrasTJUE(filas);
 }
@@ -2767,7 +3291,8 @@ async function resolverReferenciaTJUE(referencia, { tipo } = {}) {
         `SELECT DISTINCT ?celex ?fecha WHERE {
   ?w cdm:case-law_ecli "${ecli}"${XSD_STRING} ; cdm:resource_legal_id_celex ?celex ; cdm:work_date_document ?fecha .
   FILTER NOT EXISTS { ?w cdm:do_not_index ?x } }`,
-      FICHA_TTL_MS
+      FICHA_TTL_MS,
+      VACIA_DUDOSA_UE
     );
     const celexes = [...new Set(filas.map((f) => f.celex).filter((c) => RE_CELEX_TJUE.test(c || '')))];
     if (!celexes.length) return noResuelta(NO_ENCONTRADA);
@@ -2879,7 +3404,7 @@ GROUP BY ?ecli ?fecha ?formacion ?procjur ?tproc ?pais ?lenguaProc ?nacional ?er
   const titulo = obra.titulos[lengua];
   const asuntoTitulo = asuntoDeTituloTJUE(titulo || obra.titulos.es || obra.titulos.en);
   const fecha = meta.fecha || obra.fecha;
-  const urlCuria = urlCuriaTJUE(asuntoTitulo || asuntoDeCelexTJUE(obra.celex), lengua);
+  const urlCuria = urlCuriaTJUE(asuntoTitulo, lengua) || urlCuriaTJUE(asuntoDeCelexTJUE(obra.celex), lengua);
   return {
     ...base,
     estado: 'OK',
@@ -3020,7 +3545,8 @@ async function expresionesTJUE(celex, idioma) {
       `SELECT DISTINCT ?e ?tipo WHERE { ?w cdm:resource_legal_id_celex "${celex}"${XSD_STRING} . FILTER NOT EXISTS { ?w cdm:do_not_index ?x }
   ?e cdm:expression_belongs_to_work ?w ; cdm:expression_uses_language <${LENGUA_UE}${IDIOMAS_UE[idioma].codigo}> .
   ?m cdm:manifestation_manifests_expression ?e ; cdm:manifestation_type ?tipo . FILTER(STR(?tipo) IN ("xhtml", "html")) }`,
-    TJUE_TTL_PROVISIONAL_MS
+    TJUE_TTL_PROVISIONAL_MS,
+    VACIA_DUDOSA_UE
   );
   const vistas = new Set();
   return filas
@@ -3044,7 +3570,7 @@ async function documentoTJUE(celex, idioma) {
     return { estado: 'IDIOMA_NO_DISPONIBLE', otra_lengua_disponible: hayOtra ? otra : null };
   }
   for (const ex of expresiones) {
-    const { status, body } = await httpGet(new URL(ex.e).pathname, ex.tipo === 'xhtml' ? 'application/xhtml+xml' : 'text/html', 0, UE_HOST);
+    const { status, body } = await pedirUE(new URL(ex.e).pathname, ex.tipo === 'xhtml' ? 'application/xhtml+xml' : 'text/html');
     if (status === 404 || status === 406 || status === 410) continue;
     if (status >= 400) throw new ApiError(status, `${UE_HOST} respondió ${status} al pedir el texto de ${celex}.`);
     if (body && /<p\b/i.test(body)) return { estado: 'OK', html: body, tipo: ex.tipo };
@@ -3555,7 +4081,7 @@ async function verificarJurisprudenciaTJUE(p = {}) {
     fecha: fechaLegibleTJUE(obra.fecha),
   };
   const enlaces = { url: enlaceTJUE(obra.celex, lengua), atribucion: atribucionTJUE(obra.celex) };
-  const urlCuria = urlCuriaTJUE(asunto, lengua);
+  const urlCuria = urlCuriaTJUE(asunto, lengua) || urlCuriaTJUE(asuntoDeCelexTJUE(obra.celex), lengua);
   if (urlCuria) Object.assign(enlaces, { url_curia: urlCuria, nota_url_curia: NOTA_URL_CURIA });
   const discrepancia = (campo, citado, enCellar, detalle, extra = {}) => ({
     ...base, estado: 'DISCREPANCIA', campo, citado, en_cellar: enCellar, ...ident, ...extra,
@@ -3628,24 +4154,134 @@ async function verificarJurisprudenciaTJUE(p = {}) {
 
 const ORDINAL = '(?:\\s*(?:bis|ter|qu[aá]ter|quinquies|sexies|septies|octies))?';
 
-// El "hint" (nombre de la norma) se captura en LOOKAHEAD: así no consume texto
-// y no se pierde la cita que venga justo detrás.
-// Tras el número, el espacio no cruza "\\n" ([^\\S\\n] = espacio salvo salto):
-// extraerCitas ya une los saltos de línea simples, así que cualquier "\\n" que
-// quede es un cambio de párrafo, y lo que venga después no es la norma citada.
-const RE_ARTICULO = new RegExp(
-  `\\b(?:art[íi]culos?|arts?\\.)\\s*(\\d+${ORDINAL}(?:\\.\\d+)*${ORDINAL})[^\\S\\n]*(?:[ºo°][^\\S\\n]*)?` +
-    `(?:,?[^\\S\\n]*(?:de[^\\S\\n]+l[ao]s?|del|de)[^\\S\\n]+)?(?=([^;.()\\n]{0,80}))`,
-  'gi'
-);
+// Lectura de un artículo citado (reescrita el 25/12/2026). Antes el nombre de la norma era lo que hubiera tras el número
+// hasta «)» o «.», así que en «art. 52 c) del ET» la norma era «c» y la cita salía NO_RESUELTA. Ahora se lee por partes, de
+// izquierda a derecha: número, subdivisión (letra, apartado, párrafo…), más artículos (enumeración o rango) y nombre.
+// La subdivisión es una gramática CERRADA: a la salida solo van esas palabras, nunca prosa del escrito.
+// Los espacios no cruzan "\n" ([^\S\n]): extraerCitas ya une los saltos de línea simples, así que el "\n" que quede es un
+// cambio de párrafo, y lo que venga después no es la norma citada.
+const RE_INICIO_ARTICULO = /\b(art[íi]culos?|arts?\.)\s*(?=\d)/gi;
+const RE_NUMERO_ARTICULO = new RegExp(`(\\d+${ORDINAL}(?:\\.\\d+)*${ORDINAL})`, 'iy');
+const RE_NUMERO_CON_GUION = /-(\d{1,3}(?:\.\d+)*)(?![\d/-])/y;
+const RE_CONECTOR_NORMA = /[^\S\n]*(?:,?[^\S\n]*(?:de[^\S\n]+l[ao]s?|del|de)[^\S\n]+)?/iy;
+const RE_CONTEXTO_NORMA = /[^;.()\n]{0,80}/y;
+// Un número que es una cantidad, una fecha o el de una norma («el 10 %», «5 de enero», «39/2015») no es otro artículo.
+const NO_CANTIDAD = '(?!\\d+(?:[.,]\\d+)*\\s*(?:%|\\/\\s*\\d|(?:por\\s+ciento|euros?|d[ií]as?|mes(?:es)?|a[ñn]os?|horas?|de\\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|sep?tiembre|octubre|noviembre|diciembre))\\b))';
+// Enumeraciones: "arts. 9, 10 y 11 del ET", "y el 3 del…", "y al 3".
+const RE_OTRO_NUMERO = new RegExp(`[^\\S\\n]*(?:,[^\\S\\n]*)?(?:(?:y|e|o|u)[^\\S\\n]+(?:(?:el|al)[^\\S\\n]+)?)?${NO_CANTIDAD}(?=\\d)`, 'iy');
+const RE_OTRO_APARTADO = new RegExp(`[^\\S\\n]*(?:,|\\b[ye]\\b)[^\\S\\n]*${NO_CANTIDAD}(\\d{1,2})(?![\\p{L}\\d/)ºª°]|[.,]\\d|\\.?\\p{L}\\))`, 'iuy');
+const RE_RANGO = new RegExp(`[^\\S\\n]+(?:al?|hasta(?:[^\\S\\n]+el)?)[^\\S\\n]+${NO_CANTIDAD}(?=\\d)`, 'iy');
+const RE_RANGO_GUION = /[^\S\n]*[-–][^\S\n]*(?=\d+(?![\d/-]))/y;
+const RE_SIGUIENTES = /[^\S\n]*,?[^\S\n]*(?:y|e)[^\S\n]+(?:(?:ss|sigs?|sgtes?)\b\.?|siguientes\b|concordantes\b)(?:[^\S\n]+y[^\S\n]+concordantes\b)?/iy;
 
-// Enumeraciones encadenadas: "arts. 9, 10 y 11 del ET"
-// "y el 3 del…", "y al 3": el determinante solo vale ante un número que no sea una cantidad ("el 10 %", "el 5 de enero").
-const RE_ENUM = new RegExp(
-  `^\\s*(?:,|;)?\\s*(?:(?:y|e)\\s+(?:(?:el|al)\\s+(?!\\d+(?:[.,]\\d+)?\\s*(?:%|por\\s+ciento|euros?|d[ií]as?|meses|a[ñn]os|horas|de\\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|sep?tiembre|octubre|noviembre|diciembre)\\b)))?|(?:y|e)?\\s*)(\\d+${ORDINAL}(?:\\.\\d+)*)\\s*`,
-  'i'
-);
+const _NUMERO_PALABRA = 'uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce';
+const _ORDINAL_PALABRA = '(?:primer|segund|tercer|cuart|quint|sext|s[ée]ptim|octav|noven|d[ée]cim|[úu]nic|[úu]ltim)[oa]|final|inicial';
+const _VALOR_SUBDIVISION = `(?:\\d{1,3}(?:\\.\\d{1,3})*(?![\\d/])(?:\\.?[ºª°])?|(?<!\\p{L})[«"“']?[a-zñ](?![\\p{L}\\d.])[»"”']?\\)?|(?:${_NUMERO_PALABRA}|${_ORDINAL_PALABRA})(?![\\p{L}\\d]))`;
+const _CLASE_SUBDIVISION = '(?:letras?|apartados?|apdos?\\.?|p[áa]rrafos?|p[áa]rrs?\\.|n[úu]meros?|n[úu]ms?\\.|incisos?|reglas?|puntos?|ep[ií]grafes?|supuestos?|ordinal(?:es)?|causas?|circunstancias?)';
+const _S = '[^\\S\\n]*';
+const RE_SUB_LETRA = /[^\S\n]*\.?[^\S\n]*(?:([A-Za-zñ])\)|\(([a-zñ]|\d{1,2})\))/y; // «c)», «.b)», «(f)»
+const RE_SUB_LETRA_PUNTO = /\.([a-zñ])(?![\p{L}\d.])/uy; // «54.2.b»
+const RE_SUB_LETRA_SUELTA = /[^\S\n]+([b-df-hj-np-tv-xz])(?=[^\S\n]+(?:del?[^\S\n]|[A-ZÁÉÍÓÚ])|[^\S\n]*,)/y; // «52 c del ET»; «a», «e», «o» pueden ser preposición o conjunción
+const RE_SUB_OTRA_LETRA = /[^\S\n]*(?:,|y|e|o|u)[^\S\n]*([a-zñ])\)/y;
+const RE_SUB_PALABRA = new RegExp(`\\.(${_NUMERO_PALABRA})(?![\\p{L}])`, 'iuy');
+const RE_SUB_NUMERO = /\.(\d{1,3})(?![\d/])(?:\.?[ºª°])?/y;
+const RE_SUB_ORDINAL = /[^\S\n]*\.?[ºª°]|o(?![\p{L}\d])/uy; // «1.º»: el número ya se ha leído
+const RE_SUB_NOMBRADA = new RegExp(`${_S},?${_S}(?:(?:en${_S}su|del?|de\\s+la)\\s+)?(${_CLASE_SUBDIVISION})${_S}(${_VALOR_SUBDIVISION})`, 'iuy');
+const RE_SUB_NOMBRADA_MAS = new RegExp(`${_S}(?:,|\\by\\b|\\be\\b|\\bo\\b|\\ba\\b)${_S}(${_VALOR_SUBDIVISION})`, 'iuy');
+const RE_SUB_ORDINAL_DELANTE = new RegExp(`${_S},?${_S}(?:en${_S}su${_S})?(?:(?:primer|segund|tercer|cuart|quint|[úu]ltim)[oa]?)${_S}(?:p[áa]rrafo|inciso|apartado|punto)(?![\\p{L}])`, 'iuy');
+const RE_SUB_IN_FINE = /[^\S\n]*,?[^\S\n]*in[^\S\n]+fine\b/iy;
+// «la letra a) del artículo 6.1», «apartado 2 del art. 5»: la subdivisión va delante.
+const RE_SUB_ANTES = new RegExp(`\\b(${_CLASE_SUBDIVISION}\\s*${_VALOR_SUBDIVISION}(?:\\s+del?\\s+(?:la\\s+)?${_CLASE_SUBDIVISION}\\s*${_VALOR_SUBDIVISION})?)\\s+del\\s+$`, 'iu');
+
+const _casa = (re, texto, pos) => { re.lastIndex = pos; return re.exec(texto); };
+const _RE_CLASE_COMPROBABLE = /^(?:letra|apartado|apdo|n[úu]m|punto|regla)/i;
+
+/** Pieza que se puede buscar en el texto: { clase: 'letra' | 'numero' | 'palabra', valor }; lo demás, 'otra' (no se comprueba). */
+function piezaSubdivision(clase, valor) {
+  const v = /^[«"“'(]?ñ/i.test(valor) ? 'ñ' : norm(valor).replace(/[«»"“”'().ºª°]+$|^[«»"“”'(]+/g, '');
+  if (clase && !_RE_CLASE_COMPROBABLE.test(clase)) return [{ clase: 'otra' }];
+  if (/^\d+(?:\.\d+)*$/.test(v)) return v.split('.').map((x) => ({ clase: 'numero', valor: Number(x) }));
+  if (/^[a-zñ]$/.test(v)) return [{ clase: 'letra', valor: v }];
+  if (Object.hasOwn(_CARDINALES, v)) return [{ clase: 'palabra', valor: _CARDINALES[v] }];
+  return [{ clase: 'otra' }];
+}
+
+/** Subdivisión que empieza en `pos` (justo tras el número): { fin, piezas }. `piezas` va de fuera a dentro; `alternativa`: otra al mismo nivel. */
+function leerSubdivision(texto, pos) {
+  const piezas = [];
+  let fin = pos;
+  let x = _casa(RE_SUB_ORDINAL, texto, fin);
+  if (x) fin = RE_SUB_ORDINAL.lastIndex;
+  for (let vueltas = 0; vueltas < 8; vueltas++) {
+    if ((x = _casa(RE_SUB_LETRA, texto, fin))) {
+      fin = RE_SUB_LETRA.lastIndex;
+      // «a) b) y c)», sin coma: letras del mismo nivel, no la b) de la a).
+      const otra = piezas.length > 0 && piezas[piezas.length - 1].clase === 'letra' && /^[a-zñ]$/i.test(x[1] || x[2]);
+      piezas.push(...piezaSubdivision(null, x[1] || x[2]).map((q) => (otra ? { ...q, alternativa: true } : q)));
+      while ((x = _casa(RE_SUB_OTRA_LETRA, texto, fin))) { fin = RE_SUB_OTRA_LETRA.lastIndex; piezas.push({ clase: 'letra', valor: x[1], alternativa: true }); }
+    } else if ((x = _casa(RE_SUB_PALABRA, texto, fin))) {
+      fin = RE_SUB_PALABRA.lastIndex;
+      piezas.push(...piezaSubdivision(null, x[1]));
+    } else if ((x = _casa(RE_SUB_LETRA_PUNTO, texto, fin)) || (x = _casa(RE_SUB_LETRA_SUELTA, texto, fin))) {
+      fin = x.index + x[0].length;
+      piezas.push(...piezaSubdivision(null, x[1]));
+    } else if ((x = _casa(RE_SUB_NUMERO, texto, fin))) {
+      fin = RE_SUB_NUMERO.lastIndex;
+      piezas.push(...piezaSubdivision(null, x[1]));
+    } else if ((x = _casa(RE_SUB_NOMBRADA, texto, fin))) {
+      fin = RE_SUB_NOMBRADA.lastIndex;
+      const clase = x[1];
+      piezas.push(...piezaSubdivision(clase, x[2]));
+      // «apartados 1 y 2», «letras a) y b)»: solo en plural; en singular, lo que sigue es otro artículo.
+      while (/s$/i.test(clase) && (x = _casa(RE_SUB_NOMBRADA_MAS, texto, fin))) {
+        fin = RE_SUB_NOMBRADA_MAS.lastIndex;
+        const [p, ...mas] = piezaSubdivision(clase, x[1]);
+        piezas.push({ ...p, alternativa: true }, ...mas);
+      }
+    } else if ((x = _casa(RE_SUB_ORDINAL_DELANTE, texto, fin)) || (x = _casa(RE_SUB_IN_FINE, texto, fin))) {
+      fin = x.index + x[0].length;
+      piezas.push({ clase: 'otra' });
+    } else break;
+  }
+  return { fin, piezas };
+}
+
+/** «52 c)», «14.2, letra b)» → { articulo, subdivision, piezas, fin }; null si en `pos` no hay un número de artículo. */
+function leerArticulo(texto, pos, plural = false) {
+  const x = _casa(RE_NUMERO_ARTICULO, texto, pos);
+  if (!x) return null;
+  let finNumero = RE_NUMERO_ARTICULO.lastIndex;
+  // «artículo 211-5» (Código civil de Cataluña) es un número; «arts. 14-16», un rango.
+  const guion = _casa(RE_NUMERO_CON_GUION, texto, finNumero);
+  if (guion && !(plural && Number(guion[1]) > parseInt(x[1], 10))) {
+    x[1] += guion[0];
+    finNumero = RE_NUMERO_CON_GUION.lastIndex;
+  }
+  let { fin, piezas } = leerSubdivision(texto, finNumero);
+  // «arts. 14, 15 y 16.1 y 2 de la LEC»: el 2 es otro apartado del 16, no el artículo 2 (25/12/2026). Solo si sigue de cerca al
+  // apartado leído y no llega al número del artículo: «arts. 24.1 y 14 CE» son dos artículos.
+  const conApartado = /^(\d+)\.(\d{1,2})$/.exec(x[1]);
+  if (conApartado && !piezas.length && fin === finNumero) {
+    let ultimo = Number(conApartado[2]);
+    let y;
+    while ((y = _casa(RE_OTRO_APARTADO, texto, fin)) && Number(y[1]) > ultimo && Number(y[1]) - ultimo <= 3 && Number(y[1]) < Number(conApartado[1])) {
+      ultimo = Number(y[1]);
+      piezas = [...piezas, { clase: 'numero', valor: ultimo, alternativa: true }];
+      fin = RE_OTRO_APARTADO.lastIndex;
+    }
+  }
+  return { articulo: x[1].replace(/\s+/g, ' ').trim(), subdivision: texto.slice(finNumero, fin).replace(/\s+/g, ' ').trimEnd(), piezas, fin };
+}
+
+const _ORDINAL_DISPOSICION = '(?:\\d{1,3}\\s*\\.?\\s*[ªa](?![\\p{L}])|[úu]nica|(?:(?:un|duo)?d[ée]cim|vig[ée]sim|trig[ée]sim|cuadrag[ée]sim|quincuag[ée]sim|sexag[ée]sim|septuag[ée]sim|octog[ée]sim|nonag[ée]sim|cent[ée]sim)[oa]\\s*(?:primera|segunda|tercera|cuarta|quinta|sexta|s[ée]ptima|octava|novena)?|primera|segunda|tercera|cuarta|quinta|sexta|s[ée]ptima|octava|novena)(?:\\s+(?:bis|ter|qu[aá]ter|quinquies|sexies|septies|octies))?(?![\\p{L}\\d])';
+const RE_INICIO_DISPOSICION = new RegExp(`(?<![\\p{L}\\d])(?:([Dd]isposici[óo]n(?:es)?|DISPOSICI[ÓO]N(?:ES)?)\\s+(adicional|transitoria|final|derogatoria)(?:es|s)?|D\\.?\\s?([ATFD])\\.?)\\s*(?=${_ORDINAL_DISPOSICION})`, 'giu');
+const RE_ORDINAL_DISPOSICION = new RegExp(`(${_ORDINAL_DISPOSICION})`, 'iuy');
+const RE_OTRO_ORDINAL_DISPOSICION = new RegExp(`\\s*(?:,|\\by\\b|\\be\\b)\\s*(?=${_ORDINAL_DISPOSICION})`, 'iuy');
+const TIPO_DISPOSICION = { A: 'adicional', T: 'transitoria', F: 'final', D: 'derogatoria' };
+
 // "el artículo 1 y al artículo 3 del Reglamento…": el 1 comparte la norma del siguiente artículo, que es el que la nombra.
+// «el art. 24.1 CE y el 120.3 CE».
+const RE_OTRO_ARTICULO_SUELTO = new RegExp(`[^\\S\\n]*,?[^\\S\\n]*(?:y|e)[^\\S\\n]+(?:(?:el|los|del|al)[^\\S\\n]+)?${NO_CANTIDAD}(?=\\d)`, 'iy');
 const RE_ENLACE_OTRO_ARTICULO = /^\s*(?:,\s*)?(?:y|e)\s+(?:(?:a|de)\s+)?(?:el|al|del|la|los|las)?\s*(?:art[íi]culos?|arts?\b)/i;
 
 const RE_NORMA_SUELTA =
@@ -3658,10 +4294,10 @@ const RE_FECHA_DE_CITA =
 
 // Órdenes, Resoluciones y Decretos autonómicos se citan por fecha, no por número
 // oficial ("Orden de 4 de mayo de 2009..."): sin esto, una cita así no se detecta
-// nunca, porque no encaja en RE_ARTICULO (no lleva "art. N" delante) ni en
+// nunca, porque no encaja en RE_INICIO_ARTICULO (no lleva "art. N" delante) ni en
 // RE_NORMA_SUELTA (no lleva "N/AAAA"). Es el único patrón que hace resoluble una
 // norma vía verificarCitaEuskadi. El contexto tras la fecha (lookahead, como en
-// RE_ARTICULO) se guarda aparte (`contexto`) para desambiguar cuando varios
+// RE_CONTEXTO_NORMA) se guarda aparte (`contexto`) para desambiguar cuando varios
 // departamentos publican una norma del mismo tipo el mismo día — la cita que se
 // muestra y la que se busca se quedan solo con la fecha: el contexto es texto del
 // escrito y no sale nunca en una petición ni en la salida.
@@ -3672,7 +4308,7 @@ const RE_NORMA_POR_FECHA = new RegExp(
 );
 
 // Actos de la UE (1.7.0). "Reglamento (UE) n.º 1215/2012" no cabe en el contexto de
-// RE_ARTICULO, que se corta en "(" y en "." para no saltar a otra frase; antes de
+// RE_CONTEXTO_NORMA, que se corta en "(" y en "." para no saltar a otra frase; antes de
 // buscar citas se reescribe como "Reglamento UE 1215/2012" (sin paréntesis ni "n.º").
 const RE_ACTO_UE_NORMALIZAR =
   /\b(Reglamento|Directiva|Decisi[óo]n)((?:\s+(?:Delegad[oa]|de\s+Ejecuci[óo]n))?)\s*\(\s*(UE|CE|CEE|Euratom)(\s*,\s*Euratom)?\s*\)\s*(?:(?:n\.?\s*[ºo°]|núm)\.?\s*)?/gi;
@@ -3748,8 +4384,8 @@ const _ENLACE_NOMBRE = new Set(['de', 'del', 'la', 'las', 'los', 'el', 'y', 'e',
 const _CALIFICATIVO_NOMBRE = new Set(['ley', 'decreto', 'decreto-ley', 'real', 'organica', 'foral', 'legislativo', 'legislativa', 'general', 'texto', 'refundido', 'delegado', 'delegada', 'ejecucion', 'magna', 'autonomia']);
 const _TRATAMIENTO = new Set(['don', 'dona', 'd', 'dª', 'sr', 'sra']);
 
-/** Parte inicial de `hint` que parece el nombre de la norma. */
-function nombreDeNorma(hint) {
+/** Parte inicial de `hint` que parece el nombre de la norma. Sin «de/del/de la» delante, una palabra en minúsculas desconocida es prosa. */
+function nombreDeNorma(hint, conConector = true) {
   const palabras = String(hint || '').split(' ').filter(Boolean);
   const nucleo = palabras.map((w) => w.replace(/^[«"“'‘[]+|[»"”'’\],:]+$/g, ''));
   const n = nucleo.map(norm);
@@ -3760,7 +4396,7 @@ function nombreDeNorma(hint) {
   while (i < n.length - 1 && _PREAMBULO_NOMBRE.has(n[i])) i++;
   let fin = i + Math.max(1, largoUsual(i)); // la primera palabra siempre
   const cabeza = n[i] || '';
-  const seguir = _TIPO_EN_NOMBRE.has(cabeza) || /^\p{Lu}/u.test(nucleo[i] || '') || largoUsual(i) > 0;
+  const seguir = _TIPO_EN_NOMBRE.has(cabeza) || /^\p{Lu}/u.test(nucleo[i] || '') || largoUsual(i) > 0 || /^\d+\/\d+/.test(cabeza);
   while (seguir && fin < n.length) {
     const w = n[fin];
     const usual = largoUsual(fin);
@@ -3776,13 +4412,31 @@ function nombreDeNorma(hint) {
   // "ley gallega 9/2007": el número, si va pegado al tipo, es parte del nombre.
   const numero = n.findIndex((w, k) => k > i && k <= i + 3 && /^\d+\/\d{4}$/.test(w));
   if (seguir && numero >= fin) fin = numero + 1;
-  return palabras.slice(0, fin).join(' ').replace(/[,:]+$/, '');
+  // «art. 1.1 a) establece…», «art. 14 a la vista de…»: una palabra de prosa no es una norma. «art. 3 del contrato» conserva «contrato».
+  if (!seguir && !conConector) return '';
+  return palabras.slice(0, fin).join(' ').replace(/^[[«"“‘']+/, '').replace(/(.)(?:\s*\[|:|\s+[«"“]).*$/, '$1').replace(/[\],»"”’'–—-]+$/, '').trim().replace(/^\p{Lu}$/u, '');
+}
+
+// Detrás de un nombre de la tabla de atajos, lo único que puede decir qué norma es: con qué disposición se aprobó
+// («Estatuto de los Trabajadores aprobado por RDLeg 1/1995», «LPAC (Ley 39/2015)»).
+const RE_APOSICION_NORMA = /^[\s,(–—-]*(?:(?:que\s+(?:se\s+)?)?(?:fue\s+)?(?:aprob|promulg)\p{L}*|RD|RDL|RDLeg|LO|Ley|Real\s+Decreto|Decreto|Texto\s+Refundido)(?!\p{L})/iu;
+/**
+ * El nombre es exactamente uno de la tabla («CE», «Código civil»): lo que siga habla de otra cosa. «Art. 94 del Código civil
+ * en la redacción dada por la Ley 8/2021» se verificaba contra la Ley 8/2021, y «art. 164 CE y 40 LOTC», contra la LOTC.
+ */
+function nombraOtraNorma(hint, contexto) {
+  const n = norm(hint);
+  if (!ATAJOS.some((a) => a.siglas.includes(n) || a.nombres.includes(n))) return false;
+  return !RE_APOSICION_NORMA.test(contexto.slice(hint.length));
 }
 
 const RE_HINT_POR_FECHA = new RegExp(
   `^(?:(?:citad|referid|mencionad|indicad|expresad|antedich)[oa]\\s+)?(${CITA_POR_FECHA})\\b`,
   'i'
 );
+
+// «C.E.», «L.E.C.», «E.T.» → «CE», «LEC», «ET» (solo siglas de la tabla de atajos).
+const RE_SIGLAS_CON_PUNTOS = /(?<![\p{L}\d.])\p{Lu}(?:\.[^\S\n]?\p{Lu}){1,6}\.?(?![\p{L}\d])(?=([^\n]{0,3}))/gu;
 
 function extraerCitas(texto) {
   // Un salto de línea SIMPLE (ajuste de línea de un escrito pegado) no separa
@@ -3791,34 +4445,78 @@ function extraerCitas(texto) {
   // antes esa cita se quedaba sin norma y salía NO_RESUELTA. Se une la línea
   // con un espacio (absorbiendo la sangría, que si no se comería la ventana
   // de contexto); una línea en blanco sigue siendo un corte de párrafo.
+  // Primero, los espacios repetidos a uno: decenas de miles seguidos (una tabla pegada) dejaban la aplicación parada.
   texto = String(texto || '')
+    .replace(/[^\S\r\n]{2,}/g, ' ')
+    .replace(RE_SIGLAS_CON_PUNTOS, (x, resto) => {
+      const sigla = x.replace(/[.\s]/g, '');
+      if (!ATAJOS.some((a) => a.siglas.includes(sigla.toLowerCase()))) return x;
+      return sigla + (/\.$/.test(x) && /^\s*(?:$|\p{Lu})/u.test(resto) ? '.' : ''); // el punto que además acaba la frase se queda
+    })
     .replace(/[ \t]*\r?\n(?![ \t]*\r?\n)[ \t]*/g, ' ')
     .replace(RE_ACTO_UE_NORMALIZAR, (_, tipo, sub, org, euratom) => `${tipo}${sub} ${org}${euratom ? ' Euratom' : ''} `);
   const citas = [];
   const vistos = new Set();
   let m;
 
-  RE_ARTICULO.lastIndex = 0;
   const grupos = [];
-  while ((m = RE_ARTICULO.exec(texto))) {
-    const numeros = [m[1].replace(/\s+/g, ' ').trim()];
-    let resto = m[2] || '';
-
-    // Absorbe "…, 10 y 11" antes de quedarse con el nombre de la norma.
-    let mm;
-    while ((mm = RE_ENUM.exec(resto)) && numeros.length < 12) {
-      numeros.push(mm[1].replace(/\s+/g, ' ').trim());
-      resto = resto.slice(mm[0].length);
-    }
+  // Lo que sigue a los números: el nombre de la norma (si se cita por fecha, hasta la fecha). El resto queda como contexto local.
+  const leerNorma = (pos) => {
     // Si lo siguiente es "y (al) artículo N", este grupo no nombra norma: usa la del siguiente.
-    const hereda = RE_ENLACE_OTRO_ARTICULO.test(resto);
-    // La norma es solo su nombre (si se cita por fecha, hasta la fecha); el resto
-    // queda como contexto local.
-    const completo = hereda ? '' : limpiarHint(resto);
+    const hereda = RE_ENLACE_OTRO_ARTICULO.test(texto.slice(pos, pos + 80));
+    _casa(RE_CONECTOR_NORMA, texto, pos);
+    const desde = RE_CONECTOR_NORMA.lastIndex;
+    const conConector = /\S/.test(texto.slice(pos, desde));
+    const completo = hereda ? '' : limpiarHint(_casa(RE_CONTEXTO_NORMA, texto, desde)[0]);
     const porFecha = RE_HINT_POR_FECHA.exec(completo);
-    const hint = porFecha ? porFecha[1] : nombreDeNorma(completo);
-    const contexto = hint === completo ? undefined : completo;
-    grupos.push({ numeros, hereda, hint, contexto, porFecha });
+    const hint = porFecha ? porFecha[1] : nombreDeNorma(completo, conConector);
+    const donde = hint ? texto.indexOf(hint, desde) : -1;
+    return { hereda, hint, contexto: hint === completo || (hint && !porFecha && nombraOtraNorma(hint, completo)) ? undefined : completo, porFecha, fin: donde >= 0 && donde - desde <= 80 ? donde + hint.length : null };
+  };
+  const leerNumeros = (pos, plural) => {
+    const numeros = [];
+    let a = leerArticulo(texto, pos, plural);
+    while (a) {
+      numeros.push(a);
+      if (numeros.length >= 12) break;
+      const rango = _casa(RE_RANGO, texto, a.fin) || (plural && !a.subdivision && _casa(RE_RANGO_GUION, texto, a.fin));
+      if (rango) {
+        const b = leerArticulo(texto, rango.index + rango[0].length);
+        if (b && parseInt(b.articulo.replace(/\.(?=\d{3}\b)/g, ''), 10) > parseInt(a.articulo.replace(/\.(?=\d{3}\b)/g, ''), 10)) {
+          const cita = `${a.articulo}${a.subdivision}${rango[0].replace(/\s+/g, ' ')}${b.articulo}${b.subdivision}`;
+          a.rango = b.rango = { cita, desde: a.articulo, hasta: b.articulo };
+          numeros.push(b);
+          a = b;
+        }
+      }
+      const s = _casa(RE_SIGUIENTES, texto, a.fin);
+      if (s) { a.fin = RE_SIGUIENTES.lastIndex; a.siguientes = true; }
+      const mas = _casa(RE_OTRO_NUMERO, texto, a.fin);
+      const sig = mas && leerArticulo(texto, RE_OTRO_NUMERO.lastIndex, plural);
+      if (!sig) return { numeros, fin: a.fin };
+      a = sig;
+    }
+    return { numeros, fin: numeros.length ? numeros[numeros.length - 1].fin : pos };
+  };
+  RE_INICIO_ARTICULO.lastIndex = 0;
+  while ((m = RE_INICIO_ARTICULO.exec(texto))) {
+    let { numeros, fin } = leerNumeros(RE_INICIO_ARTICULO.lastIndex, /s\.?$/i.test(m[1]));
+    if (!numeros.length) continue;
+    const antes = numeros.length === 1 && RE_SUB_ANTES.exec(texto.slice(Math.max(0, m.index - 60), m.index));
+    if (antes) numeros[0].antes = antes[1].replace(/\s+/g, ' ');
+    let norma = leerNorma(fin);
+    grupos.push({ numeros, ...norma });
+    RE_INICIO_ARTICULO.lastIndex = fin;
+    // "el art. 24.1 CE y el 120.3 CE": el segundo no lleva "art.". Solo si detrás hay una norma conocida o con número.
+    while (norma.fin) {
+      const y = _casa(RE_OTRO_ARTICULO_SUELTO, texto, norma.fin);
+      const otros = y && leerNumeros(RE_OTRO_ARTICULO_SUELTO.lastIndex, false);
+      if (!otros || !otros.numeros.length) break;
+      norma = leerNorma(otros.fin);
+      if (!norma.hint || !(buscarAtajo(norma.hint) || /\d+\/\d{4}/.test(norma.hint) || esCitaUE(norma.hint))) break;
+      grupos.push({ numeros: otros.numeros, ...norma });
+      RE_INICIO_ARTICULO.lastIndex = otros.fin;
+    }
   }
   // De derecha a izquierda, para encadenar "art. 1 y al art. 2 y al art. 3 del X".
   for (let k = grupos.length - 2; k >= 0; k--) {
@@ -3826,16 +4524,40 @@ function extraerCitas(texto) {
       Object.assign(grupos[k], { hint: grupos[k + 1].hint, contexto: grupos[k + 1].contexto, porFecha: grupos[k + 1].porFecha });
     }
   }
+  // Disposiciones: «disposición adicional tercera de la Ley 39/2015», «DA 3.ª LGSS».
+  RE_INICIO_DISPOSICION.lastIndex = 0;
+  while ((m = RE_INICIO_DISPOSICION.exec(texto))) {
+    // Las siglas, solo en mayúsculas («DA», «D.T.»).
+    if (m[3] && !/^D\.?\s?[ATFD]/.test(m[0])) continue;
+    const tipo = m[2] ? m[2].toLowerCase() : TIPO_DISPOSICION[m[3].toUpperCase()];
+    const numeros = [];
+    let pos = RE_INICIO_DISPOSICION.lastIndex;
+    let x;
+    while (numeros.length < 12 && (x = _casa(RE_ORDINAL_DISPOSICION, texto, pos))) {
+      const sub = leerSubdivision(texto, RE_ORDINAL_DISPOSICION.lastIndex);
+      const subdivision = texto.slice(RE_ORDINAL_DISPOSICION.lastIndex, sub.fin).replace(/\s+/g, ' ').trimEnd();
+      numeros.push({ articulo: `disposición ${tipo} ${x[1].replace(/\s+/g, ' ').trim()}`, subdivision, piezas: sub.piezas, disposicion: true });
+      pos = sub.fin;
+      if (!_casa(RE_OTRO_ORDINAL_DISPOSICION, texto, pos)) break;
+      pos = RE_OTRO_ORDINAL_DISPOSICION.lastIndex;
+    }
+    grupos.push({ numeros, ...leerNorma(pos), hereda: false });
+  }
   for (const { numeros, hint, contexto, porFecha } of grupos) {
-    for (const articulo of numeros) {
+    for (const { articulo, subdivision, antes, rango, siguientes, disposicion } of numeros) {
+      const sub = subdivision ? (/^[.,\s(º ª°]/.test(subdivision) ? subdivision : ' ' + subdivision) : '';
+      const escrito = `${articulo}${sub}${antes ? `, ${antes}` : ''}`;
       // Si lo recortado lleva fecha o número, puede ser otra norma: no se agrupa.
-      const clave = `A|${norm(articulo)}|${norm(contexto && (porFecha || /\d/.test(contexto)) ? contexto : hint)}`;
+      const clave = `A|${norm(escrito)}|${rango ? rango.cita : ''}|${siguientes ? 'ss' : ''}|${norm(contexto && (porFecha || /\d/.test(contexto)) ? contexto : hint)}`;
       if (vistos.has(clave)) continue;
       vistos.add(clave);
       citas.push({
         tipo: 'articulo',
-        cita: `art. ${articulo}${hint ? ' ' + hint : ''}`,
+        cita: `${disposicion ? '' : 'art. '}${escrito}${siguientes ? ' y ss.' : ''}${rango ? ` (de «${rango.cita}»)` : ''}${hint ? ' ' + hint : ''}`,
         articulo,
+        ...(sub || antes ? { subdivision: escrito.slice(articulo.length) } : {}),
+        ...(rango ? { rango } : {}),
+        ...(siguientes ? { siguientes: true } : {}),
         norma_texto: hint,
         ...(contexto ? { contexto } : {}),
       });
@@ -4047,6 +4769,8 @@ function extraerCitasTJUE(texto) {
 function esCitaTJUE(texto) {
   const r = normalizarGuionesTJUE(texto);
   if (!r) return false;
+  const antiguo = RE_ASUNTO_ANTIGUO_TJUE.exec(r);
+  if (antiguo && antiguo[1] && esAnioAntiguoTJUE(antiguo[3])) return true; // «6/64» a secas puede ser una norma
   return RE_ASUNTO_TJUE.test(r) || RE_ECLI_TJUE.test(r.replace(/\s+/g, '').toUpperCase());
 }
 
@@ -4064,7 +4788,137 @@ function estadoBaseNorma(ficha) {
   return null;
 }
 
-async function verificarCita(nombreNorma, articulo, contexto) {
+const _RE_MAS_ARTICULOS = /^\s*(?:,|-|–|y\b|e\b|o\b|u\b|a\b|al\b|hasta\b)(?:[\s,.–-]|\d|[ºª°]|(?:y|e|o|u|a|al|hasta|el|los|bis|ter|qu[aá]ter|ss|sigs?|siguientes|concordantes|[a-z]\))(?![a-záéíóúñ]))+$/i;
+const avisoVarios = (c) => `Se han indicado varios artículos ("${c.referencia}"): solo se ha comprobado el ${c.base}. Comprueba los demás uno a uno.`;
+
+/** Artículo escrito por una persona («14.2 b)», «art. 52 c)», «DA 3.ª») → { base, piezas, referencia }. Lo que no se entiende entero, tal cual. */
+function separarArticulo(articulo) {
+  const escrito = String(articulo || '').trim();
+  if (!escrito) return { base: null, piezas: [], referencia: '' };
+  const t = escrito.replace(/^(?:art[íi]culos?|arts?\.?)\s*/i, '');
+  // «14, letra b)»: así deja extraerCitas la subdivisión escrita delante del artículo.
+  const a = leerArticulo(t, 0, /^(?:art[íi]culos|arts)/i.test(escrito));
+  if (a && a.fin >= t.length) return { base: a.articulo, piezas: a.piezas, referencia: t };
+  // «9, 10 y 11», «14 a 16», «9 y ss.»: se comprueba el primero y se dice (antes salía OK sin avisar, o «no encontrado»).
+  if (a && _RE_MAS_ARTICULOS.test(t.slice(a.fin))) return { base: a.articulo, piezas: a.piezas, referencia: t, varios: true };
+  RE_INICIO_DISPOSICION.lastIndex = 0;
+  const d = RE_INICIO_DISPOSICION.exec(escrito);
+  const x = d && d.index === 0 && _casa(RE_ORDINAL_DISPOSICION, escrito, RE_INICIO_DISPOSICION.lastIndex);
+  if (x) {
+    const sub = leerSubdivision(escrito, RE_ORDINAL_DISPOSICION.lastIndex);
+    const tipo = d[2] ? d[2].toLowerCase() : TIPO_DISPOSICION[d[3].toUpperCase()];
+    if (sub.fin >= escrito.length) return { base: `disposición ${tipo} ${x[1].trim()}`, piezas: sub.piezas, referencia: escrito };
+  }
+  return { base: escrito, piezas: [], referencia: escrito };
+}
+
+const _RE_SIN_CONTENIDO = /^\s*[([]?\s*(?:derogad|suprimid|anulad|sin contenido|deleted|repealed)/i;
+const _INICIO_PARRAFO = '(?:^|\\n)[^\\S\\n]*[«"“]?';
+
+/**
+ * ¿Está en `texto` el apartado o la letra que se cita? Se baja de fuera a dentro: la letra b) del apartado 2 se busca solo
+ * dentro del 2. Devuelve 'localizado', 'no_localizado', 'sin_contenido' (derogado o suprimido) o 'no_comprobable' (párrafos,
+ * incisos, o un número en un texto que no numera sus párrafos). Nunca dice que algo existe si no lo encuentra.
+ */
+function comprobarSubdivision(texto, piezas) {
+  let ambito = String(texto || '');
+  let parcial = false;
+  const estilosNumero = [['\\.(?=\\s)', (n) => n], ['\\s*\\.?\\s*[ºª°]\\.?(?=\\s)', (n) => n], ['\\)(?=\\s)', (n) => n]];
+  const palabra = (n) => `(?:${Object.keys(_CARDINALES).filter((k) => _CARDINALES[k] === n).join('|') || '\\u0000'})`;
+  const ordinal = (n) => `(?:${Object.keys(_ORDINALES).filter((k) => _ORDINALES[k] === n).map((k) => k + '[oa]').join('|') || '\\u0000'})`;
+  const estilosPalabra = [['\\.(?=\\s)', palabra], ['\\.(?=\\s)', ordinal]];
+  const buscar = (p, zona) => {
+    if (p.clase === 'letra') {
+      const x = new RegExp(`(?:${_INICIO_PARRAFO}|[:;.)]\\s+|[ºª°]\\.?\\s+)${p.valor}\\)(?=\\s)`).exec(zona);
+      if (!x) return null;
+      const resto = zona.slice(x.index + x[0].length);
+      const fin = resto.search(new RegExp(`${_INICIO_PARRAFO}${String.fromCharCode(p.valor.charCodeAt(0) + 1)}\\)\\s`));
+      return fin >= 0 ? resto.slice(0, fin) : resto;
+    }
+    const estilos = p.clase === 'palabra' ? estilosPalabra : [...estilosNumero, ...estilosPalabra];
+    const marca = ([cierre, forma], n) => new RegExp(`${_INICIO_PARRAFO}${forma(n)}${cierre}`, 'i').exec(zona);
+    // La numeración de este nivel es la que empieza antes: en el art. 149 CE, «1.», «2.»..., y no las «1.ª», «2.ª»... de dentro.
+    const principal = estilos.map((e) => ({ e, x: marca(e, 1) })).filter((q) => q.x).sort((a, b) => a.x.index - b.x.index)[0];
+    for (const estilo of estilos) {
+      const [cierre, forma] = estilo;
+      const x = marca(estilo, p.valor);
+      if (!x) continue;
+      // Con otra numeración, solo si no es un elemento de una lista interior (una errata del tipo «1.», «2.º»).
+      if (principal && principal.e !== estilo && p.valor > 1 && marca(estilo, p.valor - 1)) continue;
+      const resto = zona.slice(x.index + x[0].length);
+      const fin = resto.search(new RegExp(`${_INICIO_PARRAFO}${forma(p.valor + 1)}${cierre}`, 'i'));
+      return fin >= 0 ? resto.slice(0, fin) : resto;
+    }
+    return null;
+  };
+  let superior = ambito; // ámbito de la pieza anterior, para «a) y b)»
+  for (const p of piezas) {
+    if (p.clase === 'otra') { parcial = true; continue; }
+    if (p.alternativa) ambito = superior;
+    const zona = buscar(p, ambito);
+    if (zona === null) {
+      const numerado = p.clase === 'letra' || new RegExp(`${_INICIO_PARRAFO}(?:1\\s*(?:\\.|[ºª°]|\\))|uno\\.|primer[oa]\\.)`, 'i').test(ambito);
+      if (numerado) return 'no_localizado';
+      parcial = true;
+      continue;
+    }
+    if (_RE_SIN_CONTENIDO.test(zona)) return 'sin_contenido';
+    superior = ambito;
+    ambito = zona;
+  }
+  return parcial ? 'no_comprobable' : 'localizado';
+}
+
+/** Añade a la verificación de un artículo lo que se sabe del apartado citado. Un artículo que existe no hace correcto un apartado que no está. */
+function conSubdivision(r, { base, piezas, referencia }) {
+  if (!r.articulo_titulo && !r.articulo && !r.texto) return r;
+  if (r.estado === 'ARTICULO_SIN_CONTENIDO') return r;
+  // La letra ya es parte del número del artículo encontrado («Artículo setenta y seis. a)»).
+  const propia = letraEnTitulo(r.articulo_titulo);
+  if (propia && piezas.length && piezas[0].clase === 'letra' && piezas[0].valor === propia.letra) {
+    piezas = piezas.slice(1);
+    if (!piezas.length) return r;
+  }
+  // «14.9»: lo que va tras el punto es el apartado, salvo que el bloque se llame así o sea un punto de millares («1.902»).
+  const partes = /^\d/.test(base || '') ? base.split('.') : [];
+  const numero = norm(r.articulo_titulo || r.articulo).replace(/^art(?:iculo|icle)?\.?\s*/, '').split(/\. /)[0];
+  const esEntero = numero === norm(base) || (claveNumero(numero) !== null && claveNumero(numero) === claveNumero(partes.join('')));
+  const enteros = partes.length > 1 && !esEntero ? partes.slice(1) : [];
+  const todas = [...enteros.map((x) => ({ clase: 'numero', valor: parseInt(x, 10) })), ...piezas];
+  if (!todas.length) return r;
+  // Del BOPV solo se tiene un trozo del texto desde el artículo: ahí no se puede decir que algo falta.
+  const como = r.texto && r.articulo_titulo !== undefined ? comprobarSubdivision(r.texto, todas) : 'no_comprobable';
+  if (como === 'localizado') return r;
+  if (como === 'no_comprobable') return { ...r, aviso_apartado: `Se ha comprobado el artículo, pero no el apartado, párrafo o inciso citado ("${referencia}").` };
+  const detalle = como === 'sin_contenido'
+    ? `El artículo existe, pero lo citado ("${referencia}") consta en su texto como derogado, suprimido o sin contenido.`
+    : `El artículo existe, pero en su texto no se ha localizado lo citado ("${referencia}"). Revisa el apartado o la letra leyendo el artículo.`;
+  return r.estado === 'OK' ? { ...r, estado: 'APARTADO_A_REVISAR', detalle } : { ...r, aviso_apartado: detalle };
+}
+
+const avisoRepetido = (loc) =>
+  `Esta norma tiene más de un artículo con ese número (por ejemplo, el de la disposición que aprueba el texto y el del propio texto). Se ha tomado el bloque "${loc.bloque}"; también existe ${loc.repetido.map((x) => `"${x.bloque}"`).join(', ')}.`;
+const avisoAunNoVigente = (desde) => `Esta redacción entra en vigor el ${desde}, aún no vigente hoy (${fmtFecha(hoyISO().replace(/-/g, ''))}).`;
+
+/**
+ * El artículo tal como lo escribe una persona («52 c)», «art. 14.2», «DA 3.ª») → { loc, citado }. Lo usa
+ * boe_texto_articulo para leer lo mismo que boe_verificar_cita. Un identificador de bloque se toma tal cual.
+ */
+function localizarArticulo(indice, articulo, opciones) {
+  const porId = indice.find((b) => b.bloque === articulo);
+  if (porId) return { loc: { ...porId, exacto: true }, citado: { base: articulo, piezas: [], referencia: articulo } };
+  const citado = separarArticulo(articulo);
+  return { loc: bloqueConLetra(indice, citado.base, citado.piezas) || localizarBloque(indice, citado.base, opciones), citado };
+}
+
+/** Avisos sobre el apartado o los varios artículos pedidos al leer un texto (sin estado: el texto es del artículo entero). */
+function avisosDeArticulo({ titulo, texto, sinContenido: vacio }, citado) {
+  const r = conSubdivision({ estado: vacio ? 'ARTICULO_SIN_CONTENIDO' : 'OK', articulo_titulo: titulo, texto }, citado);
+  const apartado = r.estado === 'APARTADO_A_REVISAR' ? r.detalle : r.aviso_apartado;
+  return { ...(apartado ? { aviso_apartado: apartado } : {}), ...(citado.varios ? { aviso_rango: avisoVarios(citado) } : {}) };
+}
+
+async function verificarCita(nombreNorma, articulo, contexto, piezas = []) {
   const ficha = await resolverNorma(nombreNorma, contexto);
   if (!ficha) {
     return {
@@ -4101,15 +4955,19 @@ async function verificarCita(nombreNorma, articulo, contexto) {
   };
 
   if (!articulo) {
+    // Publicada, pero todavía sin entrar en vigor (antes salía NORMA_VIGENTE, 25/12/2026).
+    const desde = (ficha.fecha_vigencia || '').split('/').reverse().join('-');
+    const futura = !estadoBaseNorma(ficha) && desde > hoyISO();
     return {
       ...base,
-      estado: estadoBaseNorma(ficha) || 'NORMA_VIGENTE',
+      estado: estadoBaseNorma(ficha) || (futura ? 'AUN_NO_VIGENTE' : 'NORMA_VIGENTE'),
+      ...(futura ? { aviso_vigencia: avisoAunNoVigente(ficha.fecha_vigencia) } : {}),
       ...(ficha.actualizacion_comprobada === false ? { actualizacion_comprobada: false, aviso_actualizacion: ficha.aviso_actualizacion } : {}),
     };
   }
 
   const indice = await indiceNorma(ficha.id);
-  const loc = localizarBloque(indice, articulo);
+  const loc = bloqueConLetra(indice, articulo, piezas) || localizarBloque(indice, articulo, { aprueba: apruebaTexto(ficha.titulo) });
   if (!loc) {
     return {
       ...base,
@@ -4127,15 +4985,18 @@ async function verificarCita(nombreNorma, articulo, contexto) {
   // 28/11/2026: sin poder comprobar en el BOE si la norma cambió, la copia guardada no se da como vigente.
   const sinComprobar = Boolean(cuerpo && cuerpo.actualizacion_comprobada === false);
   if (sinComprobar && (estado === 'OK' || estado === 'AUN_NO_VIGENTE')) estado = 'TEXTO_SIN_COMPROBAR';
+  if (estado === 'OK' && cuerpo && cuerpo.sin_contenido) estado = 'ARTICULO_SIN_CONTENIDO';
   return {
     ...base,
     estado,
+    ...(estado === 'ARTICULO_SIN_CONTENIDO' ? { detalle: `El artículo sigue en el índice de la norma, pero hoy no tiene redacción vigente: consta como "${cuerpo.sin_contenido}".` } : {}),
+    ...(loc.repetido ? { aviso_articulo: avisoRepetido(loc) } : {}),
     articulo_titulo: loc.titulo,
     coincidencia: loc.exacto ? 'exacta' : 'aproximada',
     version_desde: cuerpo && cuerpo.version_desde,
     texto: cuerpo && cuerpo.texto,
     ...(estado === 'AUN_NO_VIGENTE' || (estado === 'TEXTO_SIN_COMPROBAR' && cuerpo.aun_no_vigente)
-      ? { aviso_vigencia: `Esta redacción entra en vigor el ${cuerpo.version_desde}, aún no vigente hoy (${fmtFecha(hoyISO().replace(/-/g, ''))}).` }
+      ? { aviso_vigencia: avisoAunNoVigente(cuerpo.version_desde) }
       : {}),
     ...(sinComprobar || ficha.actualizacion_comprobada === false
       ? { actualizacion_comprobada: false, aviso_actualizacion: (cuerpo && cuerpo.aviso_actualizacion) || ficha.aviso_actualizacion }
@@ -4172,8 +5033,8 @@ function fechaISO(dia, mes, anio) {
 }
 
 /**
- * Busca, en el mes de la disposición y, si allí no hay ninguno, en el siguiente
- * (por si la publicación en el BOPV se retrasó), el acto cuya
+ * Busca, en el mes de la disposición y, si allí no hay ninguno que contenga todo lo
+ * citado, en el siguiente (la publicación en el BOPV se retrasa), el acto cuya
  * `fecha_disposicion` coincide exactamente con la fecha citada. Si hay varias
  * el mismo día, afina por tipo de norma (Orden/Resolución/Decreto/Ley) si la
  * cita lo menciona.
@@ -4213,6 +5074,10 @@ async function resolverNormaEuskadi(nombreNorma) {
     return s.replace(RE_CITA_POR_FECHA.test(s) ? RE_CITA_POR_FECHA : RE_FECHA_LARGA, ' ');
   };
   const tipoMatch = /\b(orden|resoluci[óo]n|decreto\s+legislativo|decreto|ley)\b/i.exec(nombreNorma);
+  const citado = sinFecha(nombreNorma);
+  // ¿Algún título contiene todo lo citado? Sin nada más que la fecha, sí.
+  const casaEntera = (c) => solapamientoPalabras(citado, sinFecha(c.titulo)) === solapamientoPalabras(citado, citado);
+  let previas = [];
 
   for (let i = 0; i < 2; i++) {
     const total = (fecha.anio * 12 + (fecha.mes - 1)) + i;
@@ -4228,7 +5093,7 @@ async function resolverNormaEuskadi(nombreNorma) {
       pagina++;
     } while (pagina <= totalPaginas && pagina <= 20);
 
-    let coincidencias = candidatos.filter((c) => c.fecha_disposicion === objetivo);
+    let coincidencias = [...previas, ...candidatos.filter((c) => c.fecha_disposicion === objetivo && !previas.some((x) => x.id === c.id))];
     if (coincidencias.length > 1 && tipoMatch) {
       const tipoNorm = norm(tipoMatch[1]).split(' ')[0];
       const fino = coincidencias.filter((c) => norm(c.rango).includes(tipoNorm));
@@ -4236,11 +5101,31 @@ async function resolverNormaEuskadi(nombreNorma) {
     }
     // Coincidir en la fecha no basta (frecuente: varios departamentos publican el
     // mismo día): si la cita dice algo más, el título tiene que compartirlo; nunca
-    // se devuelve la primera que llegue. Y si en este mes las hay y no se distingue
-    // cuál, no se busca otra en el siguiente.
-    if (coincidencias.length) return elegirSinDuda(sinFecha(nombreNorma), coincidencias, (c) => sinFecha(c.titulo));
+    // se devuelve la primera que llegue. Si ningún título de este mes contiene todo lo
+    // citado, puede ser otra de la misma fecha publicada en el siguiente: se mira antes
+    // de elegir (caso real, 25/12/2026: Orden de 4 de junio de 2024, 2024/07/3178).
+    if (i === 0 && !coincidencias.some(casaEntera)) { previas = coincidencias; continue; }
+    if (coincidencias.length) return elegirSinDuda(citado, coincidencias, (c) => sinFecha(c.titulo));
   }
   return null;
+}
+
+/**
+ * Dónde empieza un artículo del propio acto, o -1. Solo vale el que encabeza párrafo sin sangría: «artículo 30 de la
+ * Ley…» en medio de una frase es una cita, y los artículos con sangría son el texto que el acto da a otra norma
+ * (`x42tLegalTextQuoted` en el HTML del BOPV, comprobado en 12 actos el 25/12/2026).
+ */
+function posicionArticuloEuskadi(texto, articulo) {
+  const buscado = claveNumero(articulo) || norm(articulo);
+  for (const m of texto.matchAll(/(?:^|\n)Art(?:[íi]culo|\.)[^\S\n]+([^\n]{1,80})/giu)) {
+    // El número o el ordinal pueden ser varias palabras («vigesimoprimero», «30 bis», «treinta y uno»).
+    const palabras = m[1].split(/[^\S\n]+/);
+    if (/^\d+(?:\.\d+)*\.?$/.test(palabras[0]) && /^(?:de(?:[^\S\n]+las?|[^\S\n]+los)?|del)[^\S\n]+\p{Lu}/u.test(palabras.slice(1).join(' '))) continue; // «Artículo 30.4 de la Ley…»
+    let numero = null; // el más largo que se lea: «Artículo 30 bis» no es el 30
+    for (let n = Math.min(4, palabras.length); n > 0 && !numero; n--) numero = claveNumero(palabras.slice(0, n).join(' ').replace(/[.,:;–—-]+$/, ''));
+    if ((numero || norm(palabras[0].replace(/[.,:;–—-]+$/, ''))) === buscado) return m.index + (m[0].startsWith('\n') ? 1 : 0);
+  }
+  return -1;
 }
 
 async function verificarCitaEuskadi(nombreNorma, articulo, contexto) {
@@ -4284,8 +5169,18 @@ async function verificarCitaEuskadi(nombreNorma, articulo, contexto) {
     return { ...base, estado: estadoPorVigencia('NORMA_VIGENTE'), ...(detalleIncierto ? { detalle: detalleIncierto } : {}) };
   }
 
-  const re = new RegExp(`\\bArt[íi]culo\\s+${escRegExp(articulo)}\\b`, 'i');
-  const idx = (ficha.texto || '').search(re);
+  const textoActo = ficha.texto || '';
+  const enActo = (a) => posicionArticuloEuskadi(textoActo, a);
+  const disposicion = claveDisposicion(articulo);
+  let idx = -1;
+  if (disposicion) {
+    for (const x of textoActo.matchAll(/(?:^|\n)[^\S\n]*(disposici[óo]n\s+(?:adicional|transitoria|final|derogatoria)\s+[^\n.:–—-]{1,40})/gi)) {
+      if (claveDisposicion(x[1]) === disposicion) { idx = x.index; break; }
+    }
+  } else {
+    idx = enActo(articulo);
+    if (idx < 0 && /^\d+(?:\s\p{L}+)?\.\d/u.test(articulo)) idx = enActo(articulo.split('.')[0]);
+  }
   if (idx < 0) {
     return {
       ...base,
@@ -4317,19 +5212,45 @@ async function verificarCitaTJUEMultifuente(p) {
   }
 }
 
+const FUENTE_BOE = 'BOE · legislación consolidada';
+const FUENTE_EUSKADI = 'Open Data Euskadi · BOPV (Gobierno Vasco)';
+
+/** Si la consulta a una fuente falla, el error dice cuál (antes, siempre el BOE). */
+async function conFuente(fuente, f) {
+  try {
+    return await f();
+  } catch (e) {
+    if (!e.fuente) e.fuente = fuente;
+    throw e;
+  }
+}
+
 /**
  * Verifica una cita contra el BOE primero; si no se resuelve, lo intenta
  * contra el BOPV (solo posible si la cita trae fecha de disposición). Cada
  * resultado lleva su propio `fuente` — nunca se etiqueta como BOE lo que
  * vino de Euskadi, ni al revés (regla 7 de CLAUDE.md).
  */
-async function verificarCitaMultifuente(nombreNorma, articulo, contexto) {
+async function verificarCitaMultifuente(nombreNorma, articuloCitado, contexto) {
+  const citado = separarArticulo(articuloCitado);
+  const r = await verificarUnaCitaMultifuente(nombreNorma, articuloCitado, citado, contexto);
+  return conAvisoVarios(r, citado);
+}
+
+/** Con varios artículos en una sola referencia se comprueba el primero: se dice siempre que haya habido comprobación. */
+function conAvisoVarios(r, citado) {
+  if (!citado.varios || r.aviso_rango || ['NO_RESUELTA', 'AMBIGUA', 'ERROR'].includes(r.estado)) return r;
+  return { ...r, aviso_rango: avisoVarios(citado) };
+}
+
+async function verificarUnaCitaMultifuente(nombreNorma, articuloCitado, citado, contexto) {
+  const articulo = citado.base;
   // Una resolución del TJUE (asunto «C-…/…» o ECLI europeo) no es una norma: CELLAR, con la procedencia del TJUE.
-  if (!articulo && esCitaTJUE(nombreNorma)) return verificarCitaTJUEMultifuente({ referencia: nombreNorma });
+  if (!articulo && esCitaTJUE(nombreNorma)) return conFuente(FUENTE_TJUE, () => verificarCitaTJUEMultifuente({ referencia: nombreNorma }));
   // Un acto de la UE no está en el BOE consolidado ni en el BOPV: va directo a CELLAR.
   if (esCitaUE(nombreNorma)) {
     try {
-      return await verificarCitaUE(nombreNorma, articulo, 'es');
+      return await conFuente(FUENTE_UE, () => verificarCitaUE(nombreNorma, articuloCitado, 'es'));
     } catch (e) {
       // Un transporte inyectado repite la lista de hosts como segunda barrera (app de escritorio);
       // si no incluye la UE, la cita europea se queda sin resolver, con un estado explícito.
@@ -4337,13 +5258,13 @@ async function verificarCitaMultifuente(nombreNorma, articulo, contexto) {
       return { fuente: FUENTE_UE, estado: 'NO_RESUELTA', detalle: `"${nombreNorma}" es un acto de la Unión Europea y la consulta de normativa europea no está disponible aquí.` };
     }
   }
-  const rBoe = await verificarCita(nombreNorma, articulo, contexto);
+  const rBoe = await verificarCita(nombreNorma, articulo, contexto, citado.piezas);
   // Con duda en el BOE solo se prueba el BOPV si la cita es por fecha y sin número.
   const dudaConFecha = rBoe.estado === 'AMBIGUA' && !/\d+\/\d{4}/.test(nombreNorma) && Boolean(extraerFechaLarga(nombreNorma));
-  if (rBoe.estado !== 'NO_RESUELTA' && !dudaConFecha) return { fuente: 'BOE · legislación consolidada', ...rBoe };
+  if (rBoe.estado !== 'NO_RESUELTA' && !dudaConFecha) return { fuente: 'BOE · legislación consolidada', ...conSubdivision(rBoe, citado) };
 
-  const rEuskadi = await verificarCitaEuskadi(nombreNorma, articulo, contexto);
-  if (rEuskadi.estado !== 'NO_RESUELTA') return rEuskadi;
+  const rEuskadi = await conFuente(FUENTE_EUSKADI, () => verificarCitaEuskadi(nombreNorma, articulo, contexto));
+  if (rEuskadi.estado !== 'NO_RESUELTA') return conSubdivision(rEuskadi, citado);
   if (rBoe.estado === 'AMBIGUA') return { fuente: 'BOE · legislación consolidada', ...rBoe };
 
   return {
@@ -4351,6 +5272,14 @@ async function verificarCitaMultifuente(nombreNorma, articulo, contexto) {
     estado: 'NO_RESUELTA',
     detalle: `No he localizado ninguna norma que corresponda a "${nombreNorma}" ni en el BOE ni en el BOPV (Open Data Euskadi). Puede ser de otra comunidad autónoma no integrada en este conector, o la referencia puede ser incorrecta.`,
   };
+}
+
+/** De un rango («14 a 16») o un «y siguientes» solo se comprueban los artículos nombrados: se dice. */
+function conRango(r, c) {
+  if (['NO_RESUELTA', 'AMBIGUA', 'ERROR'].includes(r.estado)) return r;
+  if (c.rango) return { ...r, aviso_rango: `El escrito cita los artículos ${c.rango.desde} a ${c.rango.hasta}: se comprueban solo el primero y el último, no los intermedios.` };
+  if (c.siguientes) return { ...r, aviso_rango: `El escrito cita el artículo ${c.articulo} y los siguientes: solo se comprueba el ${c.articulo}.` };
+  return r;
 }
 
 /**
@@ -4361,7 +5290,8 @@ async function verificarCitaMultifuente(nombreNorma, articulo, contexto) {
  */
 async function verificarEscrito(texto, { maximo = 25, incluirTexto = false, jurisprudenciaTJUE = true } = {}) {
   const max = Math.min(Math.max(Number(maximo) || 25, 1), 60);
-  const citas = extraerCitas(String(texto || '')).slice(0, max);
+  const detectadas = extraerCitas(String(texto || ''));
+  const citas = detectadas.slice(0, max);
   const resultados = [];
   for (const c of citas) {
     try {
@@ -4369,31 +5299,58 @@ async function verificarEscrito(texto, { maximo = 25, incluirTexto = false, juri
         c.tipo === 'jurisprudencia_tjue' && !jurisprudenciaTJUE
           ? tjueNoDisponible(c.referencia)
           : c.tipo === 'jurisprudencia_tjue'
-          ? await verificarCitaTJUEMultifuente({ referencia: c.referencia, tipo: c.tipo_resolucion, fecha: c.fecha, ecli: c.ecli })
+          ? await conFuente(FUENTE_TJUE, () => verificarCitaTJUEMultifuente({ referencia: c.referencia, tipo: c.tipo_resolucion, fecha: c.fecha, ecli: c.ecli }))
           : c.tipo === 'articulo'
-          ? await verificarCitaMultifuente(c.norma_texto || '', c.articulo, c.contexto)
+          ? conRango(await verificarCitaMultifuente(c.norma_texto || '', c.articulo + (c.subdivision || ''), c.contexto), c)
           : await verificarCitaMultifuente(c.norma_texto || c.numero_oficial, null, c.contexto);
+      // «art. 14» a secas: no es que la norma no exista, es que el escrito no la nombra ahí.
+      if (r.estado === 'NO_RESUELTA' && c.tipo === 'articulo' && !c.norma_texto) {
+        r.detalle = 'Junto a esta cita el escrito no nombra la norma, así que no se ha podido comprobar. Mira a qué ley se refiere.';
+      }
       if (!incluirTexto) delete r.texto;
       resultados.push({ cita: c.cita, ...r });
     } catch (e) {
-      resultados.push({ cita: c.cita, estado: 'ERROR', detalle: e.message });
+      resultados.push({ cita: c.cita, fuente: e.fuente || FUENTE_BOE, estado: 'ERROR', detalle: e.message });
     }
   }
-  const cuenta = (s) => resultados.filter((r) => r.estado === s).length;
+  const sinRevisar = detectadas.length - citas.length;
+  // Cada cita cuenta en un contador y solo en uno: los contadores suman `citas_detectadas` (25/12/2026).
+  const resumen = Object.fromEntries(Object.keys(CONTADORES_ESCRITO).map((k) => [k, 0]));
+  resumen.otros = 0;
+  for (const r of resultados) {
+    resumen[Object.keys(CONTADORES_ESCRITO).find((k) => CONTADORES_ESCRITO[k].includes(r.estado)) || 'otros']++;
+  }
+  resumen.sin_revisar = sinRevisar;
   return {
-    citas_detectadas: citas.length,
-    resumen: {
-      correctas: cuenta('OK') + cuenta('NORMA_VIGENTE'),
-      normas_derogadas: cuenta('NORMA_DEROGADA') + cuenta('NORMA_NO_VIGENTE'),
-      articulos_inexistentes: cuenta('ARTICULO_NO_ENCONTRADO'),
-      no_resueltas: cuenta('NO_RESUELTA') + cuenta('IDIOMA_NO_DISPONIBLE') + cuenta('AMBIGUA'),
-      sin_comprobar: cuenta('TEXTO_SIN_COMPROBAR'),
-      discrepancias: cuenta('DISCREPANCIA'),
-      errores: cuenta('ERROR'),
-    },
+    citas_detectadas: detectadas.length,
+    citas_comprobadas: citas.length,
+    ...(sinRevisar ? { aviso_recorte: avisoRecorte(detectadas.length, citas.length, max) } : {}),
+    resumen,
     detalle: resultados,
   };
 }
+
+const CONTADORES_ESCRITO = {
+  correctas: ['OK', 'NORMA_VIGENTE'],
+  normas_derogadas: ['NORMA_DEROGADA', 'NORMA_NO_VIGENTE'],
+  normas_anuladas: ['NORMA_ANULADA'],
+  vigencia_agotada: ['VIGENCIA_AGOTADA'],
+  estado_incierto: ['ESTADO_INCIERTO'],
+  articulos_inexistentes: ['ARTICULO_NO_ENCONTRADO'],
+  no_resueltas: ['NO_RESUELTA', 'IDIOMA_NO_DISPONIBLE', 'AMBIGUA'],
+  articulos_sin_contenido: ['ARTICULO_SIN_CONTENIDO'],
+  apartados_a_revisar: ['APARTADO_A_REVISAR'],
+  aun_no_vigentes: ['AUN_NO_VIGENTE'],
+  sin_texto: ['SIN_TEXTO', 'SIN_ESTRUCTURA', 'TEXTO_NO_DISPONIBLE_POR_LICENCIA'],
+  sin_comprobar: ['TEXTO_SIN_COMPROBAR'],
+  discrepancias: ['DISCREPANCIA'],
+  errores: ['ERROR'],
+};
+
+const avisoRecorte = (total, comprobadas, max) =>
+  `Se han detectado ${total} citas y solo se han comprobado las primeras ${comprobadas}: ${total - comprobadas === 1 ? 'la restante NO se ha revisado' : `las ${total - comprobadas} restantes NO se han revisado`}. ` +
+  (max < 60 ? 'Repite con "maximo" (hasta 60) o divide el escrito. ' : 'Divide el escrito en partes y verifica cada una. ') +
+  'Díselo al usuario: no des el escrito por revisado entero.';
 
 /* ------------------------------------------------------------------ */
 /* Citas de jurisprudencia: solo DETECTARLAS, nunca verificarlas       */
@@ -4469,8 +5426,9 @@ module.exports = {
   log, norm, hoyISO, fmtFecha, decodeEntities, xmlATexto, extraerVersiones, extraerBloques, versionVigente,
   resolverRedireccion, fechaCalendarioValida, transporteHttps,
   // atajos y BOE consolidada
-  ATAJOS, COMUNIDADES_AUTONOMAS, buscarAtajo, buscarNormas, fichaNorma, metadatosNorma, indiceNorma, indiceNormaDetalle, textoBloque, analisisNorma, localizarBloque, resolverNorma, elegirPorNumeroOficial, elegirPorTitulo,
+  ATAJOS, COMUNIDADES_AUTONOMAS, buscarAtajo, buscarNormas, fichaNorma, metadatosNorma, indiceNorma, indiceNormaDetalle, textoBloque, analisisNorma, localizarBloque, bloqueConLetra, apruebaTexto, avisoRepetido, sinContenido, rangosCitados, resolverNorma, elegirPorNumeroOficial, elegirPorTitulo,
   // Euskadi
+  sentenciaTC,
   AVISO, AVISO_EUSKADI, buscarNormativaEuskadi, textoNormativaEuskadi, resolverNormaEuskadi, verificarCitaEuskadi,
   // Tribunal Constitucional
   AVISO_TC, buscarSentenciasTC, textoSentenciaTC,
@@ -4488,7 +5446,7 @@ module.exports = {
   AVISO_BORME, FUENTE_BORME, TIPO_BORME, CITA_BORME, PROVINCIAS_BORME, provinciaBorme, consultaDenominacion, coincideDenominacion,
   documentosSumarioBorme, metadatosBorme, actosDocumentoBorme, entradasIndiceBorme, buscarBorme, textoBorme,
   // citas
-  extraerCitas, extraerCitasTJUE, esCitaTJUE, limpiarHint, estadoBaseNorma, verificarCita, verificarCitaMultifuente, verificarEscrito,
+  claveNumero, separarArticulo, localizarArticulo, avisosDeArticulo, comprobarSubdivision, extraerCitas, extraerCitasTJUE, esCitaTJUE, limpiarHint, estadoBaseNorma, verificarCita, verificarCitaMultifuente, verificarEscrito,
   extraerCitasJurisprudencia,
   ApiError,
 };
