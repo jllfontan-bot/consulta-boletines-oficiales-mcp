@@ -1,0 +1,193 @@
+CONSULTA BOLETINES OFICIALES - LEGISLACIÓN CONSOLIDADA (Mac)
+
+  Castellano: aquí abajo.
+  Galego:     busca «[GALEGO]».
+  English:    search for “[ENGLISH]”.
+
+
+================================================================================
+[CASTELLANO]
+================================================================================
+
+CONSULTA BOLETINES OFICIALES - LEGISLACIÓN CONSOLIDADA (versión para Mac)
+
+No es una aplicación oficial del BOE ni de ningún organismo.
+
+
+QUÉ DESCARGAR
+
+  Mac con chip de Apple (M1 o posterior):  el archivo que termina en «arm64.dmg»
+  Mac con procesador Intel:                el que termina en «x64.dmg»
+
+Para saber cuál es el tuyo: menú Apple  >  Acerca de este Mac.
+Hace falta macOS 13 (Ventura) o posterior.
+
+
+INSTALAR
+
+  1. Abre el archivo .dmg descargado.
+  2. Arrastra la aplicación a la carpeta «Aplicaciones».
+
+
+ABRIRLA LA PRIMERA VEZ
+
+La aplicación no está firmada ni notarizada por Apple (exige una cuota anual de
+desarrollador que no se ha pagado). Por eso, la primera vez macOS avisa de que
+no puede comprobarla y no la abre. Solo hay que autorizarla una vez:
+
+  macOS 15 (Sequoia) o posterior:
+    1. Abre la aplicación. Aparece el aviso: pulsa «Aceptar» u «OK»
+       (NO pulses «Trasladar a la papelera»).
+    2. Ve a menú Apple  >  Ajustes del Sistema  >  Privacidad y seguridad.
+    3. Baja hasta «Seguridad» y pulsa «Abrir igualmente» junto al nombre de la
+       aplicación. Confirma con tu contraseña o Touch ID.
+
+  macOS 13 y 14:
+    1. En «Aplicaciones», haz clic con el botón derecho (o Control y clic) sobre
+       la aplicación y elige «Abrir».
+    2. En el aviso, pulsa «Abrir».
+
+A partir de ahí se abre con normalidad.
+
+Hazlo solo si has descargado el archivo de la página oficial de este proyecto en
+GitHub. No desactives la protección de macOS (Gatekeeper): no hace falta.
+
+
+DIFERENCIAS CON LA VERSIÓN DE WINDOWS
+
+  - Para cambiar de pestaña con el teclado se usa ⌘1 … ⌘9 (en Windows,
+    Alt+1 … Alt+9).
+  - En la barra de menús, el nombre aparece sin tilde («Legislacion»).
+
+
+DESINSTALAR
+
+  Arrastra la aplicación a la papelera. Sus datos están en
+  ~/Library/Application Support/boe-consolidada-app
+  (en Finder: menú «Ir»  >  «Ir a la carpeta…»).
+
+================================================================================
+[GALEGO]
+================================================================================
+
+CONSULTA BOLETINES OFICIALES - LEGISLACIÓN CONSOLIDADA (versión para Mac)
+
+Non é unha aplicación oficial do BOE nin de ningún organismo.
+
+O macOS non está en galego: os nomes dos seus menús e botóns van aquí en
+castelán, entre comiñas.
+
+
+QUE DESCARGAR
+
+  Mac con chip de Apple (M1 ou posterior):  o ficheiro que remata en «arm64.dmg»
+  Mac con procesador Intel:                 o que remata en «x64.dmg»
+
+Para saber cal é o teu: menú Apple  >  «Acerca de este Mac».
+Cómpre macOS 13 (Ventura) ou posterior.
+
+
+INSTALAR
+
+  1. Abre o ficheiro .dmg descargado.
+  2. Arrastra a aplicación ao cartafol «Aplicaciones».
+
+
+ABRILA A PRIMEIRA VEZ
+
+A aplicación non está asinada nin notarizada por Apple (esixe unha cota anual de
+desenvolvedor que non se pagou). Por iso, a primeira vez o macOS avisa de que
+non pode comprobala e non a abre. Só hai que autorizala unha vez:
+
+  macOS 15 (Sequoia) ou posterior:
+    1. Abre a aplicación. Aparece o aviso: preme «Aceptar» ou «OK»
+       (NON premas «Trasladar a la papelera»).
+    2. Vai a menú Apple  >  «Ajustes del Sistema»  >  «Privacidad y seguridad».
+    3. Baixa ata «Seguridad» e preme «Abrir igualmente» xunto ao nome da
+       aplicación. Confirma co teu contrasinal ou Touch ID.
+
+  macOS 13 e 14:
+    1. En «Aplicaciones», fai clic co botón dereito (ou Control e clic) sobre a
+       aplicación e escolle «Abrir».
+    2. No aviso, preme «Abrir».
+
+A partir de aí ábrese con normalidade.
+
+Faino só se descargaches o ficheiro da páxina oficial deste proxecto en GitHub.
+Non desactives a protección do macOS (Gatekeeper): non fai falta.
+
+
+DIFERENZAS COA VERSIÓN DE WINDOWS
+
+  - Para cambiar de lapela co teclado úsase ⌘1 … ⌘9 (en Windows,
+    Alt+1 … Alt+9).
+  - Na barra de menús, o nome aparece sen til («Legislacion»).
+
+
+DESINSTALAR
+
+  Arrastra a aplicación á papeleira. Os seus datos están en
+  ~/Library/Application Support/boe-consolidada-app
+  (no Finder: menú «Ir»  >  «Ir a la carpeta…»).
+
+================================================================================
+[ENGLISH]
+================================================================================
+
+CONSULTA BOLETINES OFICIALES - LEGISLACIÓN CONSOLIDADA (Mac version)
+
+This is not an official application of the BOE (Official State Gazette) or of
+any public body.
+
+
+WHAT TO DOWNLOAD
+
+  Mac with an Apple chip (M1 or later):  the file ending in “arm64.dmg”
+  Mac with an Intel processor:           the file ending in “x64.dmg”
+
+To find out which one you have: Apple menu  >  About This Mac.
+macOS 13 (Ventura) or later is required.
+
+
+INSTALLING
+
+  1. Open the .dmg file you downloaded.
+  2. Drag the application into the “Applications” folder.
+
+
+OPENING IT FOR THE FIRST TIME
+
+The application is not signed or notarized by Apple (that requires an annual
+developer fee, which has not been paid). So the first time macOS warns that it
+cannot check it and does not open it. You only need to allow it once:
+
+  macOS 15 (Sequoia) or later:
+    1. Open the application. A warning appears: click “Done” or “OK”
+       (do NOT click “Move to Bin” / “Move to Trash”).
+    2. Go to Apple menu  >  System Settings  >  Privacy & Security.
+    3. Scroll down to “Security” and click “Open Anyway” next to the name of the
+       application. Confirm with your password or Touch ID.
+
+  macOS 13 and 14:
+    1. In “Applications”, right-click (or Control-click) the application and
+       choose “Open”.
+    2. In the warning, click “Open”.
+
+From then on it opens normally.
+
+Only do this if you downloaded the file from this project’s official page on
+GitHub. Do not turn off macOS protection (Gatekeeper): there is no need.
+
+
+DIFFERENCES FROM THE WINDOWS VERSION
+
+  - To switch tabs with the keyboard, use ⌘1 … ⌘9 (on Windows,
+    Alt+1 … Alt+9).
+  - In the menu bar, the name appears without the accent (“Legislacion”).
+
+
+UNINSTALLING
+
+  Drag the application to the Bin (Trash). Its data is in
+  ~/Library/Application Support/boe-consolidada-app
+  (in Finder: “Go” menu  >  “Go to Folder…”).

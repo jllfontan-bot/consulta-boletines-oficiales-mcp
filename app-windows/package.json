@@ -1,0 +1,20 @@
+{
+  "name": "boe-consolidada-app",
+  "version": "1.2.0",
+  "description": "Aplicación de escritorio (Electron) para consultar legislación consolidada del BOE, el TC, el BORME, el BOPV y la normativa de la Unión Europea. Reutiliza ../server/nucleo.js.",
+  "main": "main.js",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/idiomas.js && node test/manejadores.js && node test/textos-app.js && node test/transporte-net.js && node test/cendoj.js && node test/tedh.js && node test/tjue.js && node test/busqueda-unica.js && node test/empaquetado.js && node test/atajos.js && node test/tamano-ventana.js && node test/cendoj-campo.js && node test/sin-frases.js && node test/pantalla-texto.js && node test/pantalla-idioma.js && node test/pantalla-fallos.js",
+    "dist:win": "electron-builder --config electron-builder.config.js --win",
+    "dist:mac": "node build-mac.js",
+    "dist:linux-dir": "electron-builder --config electron-builder.config.js --linux dir"
+  },
+  "devDependencies": {
+    "electron": "^44.13.3",
+    "electron-builder": "^26.15.3"
+  },
+  "author": "José Luis López"
+}

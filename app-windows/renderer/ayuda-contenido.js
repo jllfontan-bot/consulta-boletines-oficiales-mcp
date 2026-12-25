@@ -1,0 +1,405 @@
+'use strict';
+/**
+ * Contenido de la AYUDA de la app: ÚNICA fuente para la pestaña "Ayuda" (renderer/app.js) y para
+ * la guía en PDF (docs/fonte/xerar-guia-app.js -> docs/fonte/guia-app-escritorio.html ->
+ * Guia_app_escritorio.pdf). Si cambias algo aquí, regenera la guía (lo comprueba test/ayuda.js).
+ *
+ * Solo datos, nada de HTML. Marcas en línea: **negrita** y `código`. Bloques:
+ *   'texto'                      párrafo
+ *   { sub: 'Título' }            subapartado
+ *   { lista: [...] } / { pasos: [...] }   lista con viñetas / numerada
+ *   { aviso: '...' } / { alerta: '...' } recuadro amarillo / rojo
+ *   { tabla: { cab: [...], filas: [[...], ...] } }
+ *   { img: 'archivo.png', pie: '...' }  SOLO en el PDF (captura en docs/fonte/img/)
+ * Regla nº 1 del proyecto: ningún ejemplo nombra una sentencia real; los números son inventados.
+ */
+const AYUDA = {
+  version: '1.2.0',
+  actualizado: '25/12/2026',
+  secciones: [
+    {
+      id: 'que-es',
+      titulo: 'Qué es y qué no es',
+      bloques: [
+        'Consulta Boletines Oficiales - Legislación consolidada es una herramienta gratuita para consultar y verificar legislación española en fuentes oficiales: la colección de **legislación consolidada de la Agencia Estatal BOE** (estatal y autonómica), las **sentencias del Tribunal Constitucional** publicadas en el BOE, los actos y anuncios de empresas del **Boletín Oficial del Registro Mercantil (BORME)**, la normativa del **Boletín Oficial del País Vasco** (Open Data Euskadi) los reglamentos, directivas y decisiones de la **Unión Europea** y las sentencias, autos y conclusiones del **Tribunal de Justicia de la Unión Europea** y del Tribunal General (jurisprudencia, no legislación), estos dos últimos de la Oficina de Publicaciones de la UE, base de EUR-Lex.',
+        { lista: [
+          '**Nunca inventa.** Si una fuente no devuelve algo, la aplicación lo dice con un estado explícito ("No resuelta", "Artículo no encontrado", "Sin resultados"); jamás rellena con un texto plausible.',
+          '**Todo resultado lleva su procedencia:** fuente, identificador oficial, enlace y fecha de consulta.',
+          '**No es una aplicación oficial** del BOE ni de ningún organismo público, y no usa inteligencia artificial: lo que ves es lo que devuelve cada fuente.',
+          '**No verifica ni describe sentencias del Supremo ni de las Audiencias.** Solo te ayuda a buscarlas tú en el CENDOJ, con tu autorización para cada búsqueda (ver "Sentencias del Supremo y de las Audiencias: el CENDOJ").',
+          '**Tampoco verifica sentencias del Tribunal Europeo de Derechos Humanos:** detecta sus citas y te abre HUDOC para que las compruebes tú.',
+        ] },
+        { aviso: '**Valor oficial.** Ni el texto consolidado del BOE, ni el texto del BORME, ni el texto reconstruido del BOPV, ni el texto consolidado de la Unión Europea, ni el texto de las resoluciones del TJUE tienen valor oficial. Para efectos jurídicos hay que consultar la publicación oficial (el PDF del diario correspondiente; en la Unión Europea, el Diario Oficial de la UE; para el TJUE, la Recopilación de la Jurisprudencia). Cada pantalla lo recuerda con el aviso de su fuente.' },
+      ],
+    },
+    {
+      id: 'ordenador',
+      titulo: 'Qué uso hace del ordenador',
+      bloques: [
+        { tabla: { cab: ['Qué', 'Qué hace la aplicación'], filas: [
+          ['Internet', 'Se conecta a `www.boe.es` (BOE, incluidas las sentencias del Tribunal Constitucional y el BORME), a `api.euskadi.eus` (BOPV) y a `publications.europa.eu` (Unión Europea: normativa y jurisprudencia del TJUE). A `www.poderjudicial.es` (CENDOJ) **solo** cuando autorizas una búsqueda concreta, y lo hace un panel de navegación aparte, visible. A HUDOC (TEDH) la aplicación **no se conecta nunca**: solo abre su buscador vacío en tu navegador cuando pulsas el botón. A EUR-Lex e InfoCuria tampoco: los enlaces **Abrir en EUR-Lex** y **Abrir el asunto en InfoCuria** se abren en tu navegador solo si los pulsas. Respeta el proxy de Windows.'],
+          ['Qué envía', 'Solo los términos de búsqueda necesarios (el nombre o número de una norma, un intervalo de fechas…). En el BORME, solo las fechas y los documentos del día (sumario, índice y documentos de la provincia donde aparece la empresa): la denominación de la empresa se compara en tu ordenador y no se envía. A la Oficina de Publicaciones de la UE, las palabras del título que buscas o el número del acto (CELEX) que se deduce de la cita; para el TJUE, el asunto, el ECLI o el CELEX (comprobada su forma antes de enviarlos) o las palabras del título que escribes en su campo. **Nunca el texto completo de tu escrito**: de una cita del TJUE solo sale el asunto, el ECLI o el CELEX; la fecha y el tipo se comparan en tu ordenador. Al CENDOJ, solo el número de resolución y el tipo de órgano. A HUDOC, nada. El enlace a InfoCuria lleva solo el número de asunto.'],
+          ['Disco', 'Solo su propia carpeta de datos: una caché de respuestas del BOE, de Open Data Euskadi y de la Oficina de Publicaciones de la UE para la normativa (para no repetir consultas; del BORME solo los sumarios y los índices alfabéticos de sociedades de cada día, que no traen nombres de personas: los actos y anuncios, que sí los traen, se guardan solo en memoria mientras la aplicación está abierta) y el registro de búsquedas autorizadas en el CENDOJ (`cendoj-autorizaciones.jsonl`: fecha y hora, número y tipo de órgano, nada del resultado) y el archivo de preferencias (`preferencias.json`: solo el idioma de la aplicación). **Del TJUE no guarda nada en disco**: búsquedas, fichas y textos se quedan en memoria mientras la aplicación está abierta. Al arrancar, borra de la caché las respuestas de más de 30 días (pasado ese plazo ya no se usan). Lo que descarga no pasa por la caché del navegador interno de la aplicación, y al arrancar vacía la que hubieran dejado versiones anteriores. Fuera de su carpeta solo escribe lo que tú decides guardar y donde tú eliges: el registro del CENDOJ exportado o una resolución del TJUE con **Guardar en mi ordenador…**. No lee otros archivos del ordenador.'],
+          ['Cuentas y datos personales', 'Ninguna cuenta, clave ni pago. Sin publicidad, analítica ni telemetría: el desarrollador no recibe nada.'],
+        ] } },
+        'La carpeta de datos está en `%APPDATA%\\boe-consolidada-app` (en la versión de la Microsoft Store, Windows la guarda dentro de la carpeta privada del paquete). Se borra al desinstalar la aplicación.',
+      ],
+    },
+    {
+      id: 'pantallas',
+      titulo: 'Las pantallas',
+      bloques: [
+        'Arriba hay nueve pestañas: **Buscar en todas** (con la que arranca la aplicación), **Buscar norma**, **Verificar escrito**, **Tribunal Constitucional**, **País Vasco (BOPV)**, **BORME**, **Unión Europea**, **TJUE** y **Ayuda**. Debajo, las migas de pan indican dónde estás y permiten volver atrás. La cabecera y el pie cambian con la pestaña, para que el aviso de una fuente no se mezcle nunca con el de otra.',
+        'Con el teclado se cambia de pestaña con Alt+1…Alt+9 (en Mac, ⌘1…⌘9), en este orden:',
+        { tabla: { cab: ['Teclado', 'Qué hace'], filas: [
+          ['Alt+1', 'Buscar en todas'],
+          ['Alt+2', 'Buscar norma'],
+          ['Alt+3', 'Verificar escrito'],
+          ['Alt+4', 'Tribunal Constitucional'],
+          ['Alt+5', 'País Vasco (BOPV)'],
+          ['Alt+6', 'BORME'],
+          ['Alt+7', 'Unión Europea'],
+          ['Alt+8', 'TJUE'],
+          ['Alt+9', 'Ayuda'],
+          ['Flechas arriba/abajo, Intro, Esc', 'Moverse por las sugerencias de "Buscar norma", elegir una y cerrar la lista'],
+          ['Tab / Mayús+Tab', 'Recorrer los controles; todo se puede usar sin ratón'],
+        ] } },
+        { sub: 'Idioma de la aplicación' },
+        'Arriba a la derecha, el selector de idioma (**Castellano**, **Galego**, **English**) cambia al momento los textos de la aplicación, sin reiniciarla.',
+        { lista: [
+          'Mientras no elijas uno, la aplicación usa el idioma del sistema: castellano o gallego si el sistema está en uno de los dos; inglés en cualquier otro caso.',
+          'Si ya usabas la aplicación antes de que tuviera selector de idioma, sigue en castellano aunque el sistema esté en otro idioma.',
+          'El idioma que eliges se guarda en `preferencias.json`, en la carpeta de datos de la aplicación (ver "Qué uso hace del ordenador"), y manda desde entonces. Ese archivo solo guarda el idioma.',
+          'El selector solo cambia los textos de la aplicación. Lo que llega de las fuentes (títulos, artículos, sentencias) no se traduce. La normativa y la jurisprudencia de la Unión Europea tienen su propio selector, castellano o inglés, distinto de este.',
+        ] },
+      ],
+    },
+    {
+      id: 'todas',
+      titulo: 'Buscar en todas las fuentes',
+      bloques: [
+        'Es la pestaña **Buscar en todas**, la primera y la que se abre al arrancar. Escribes una vez, marcas dónde buscar y cada fuente responde **en su propio grupo**, con su fuente y su aviso. La cabecera dice **Varias fuentes · cada grupo indica la suya** y el pie no lleva el aviso de ninguna en concreto. Nadie interpreta lo que escribes: cada fuente busca como sabe, y la que no puede hacer esa búsqueda lo dice.',
+        { pasos: [
+          'Escribe en **¿Qué buscas?** palabras del título de la norma o su número ("3/2018").',
+          'Marca las casillas de **¿Dónde?**. Al abrir solo está marcada **BOE · legislación estatal**. Los campos propios de cada fuente aparecen al marcar su casilla.',
+          'Pulsa **Buscar**. Los grupos salen en el orden de las casillas y se van rellenando según contesta cada fuente: una lenta o caída no frena a las demás.',
+        ] },
+        { img: 'app_todas.png', pie: 'Buscar en todas: un texto y casillas; los campos de cada fuente aparecen al marcarla.' },
+        'Lo que marcas, escribes y encuentras en esta pantalla se recuerda mientras la aplicación está abierta y **no se guarda en disco**; las respuestas de las fuentes siguen las reglas de la caché (ver "Qué uso hace del ordenador").',
+        { sub: 'Qué recibe cada fuente y qué sale del ordenador' },
+        { tabla: { cab: ['Fuente', 'Cómo busca y qué se envía'], filas: [
+          ['BOE · legislación estatal y autonómica', 'Recibe el texto: palabras del título o, si es "N/AAAA", número oficial. Solo normas con vigencia. En la autonómica puedes elegir comunidades (si no marcas ninguna, se buscan todas).'],
+          ['Unión Europea (normativa)', 'Solo **normativa** (reglamentos, directivas y decisiones), no sentencias. Recibe el texto como palabras del título, en castellano, en inglés o en los dos. El texto en castellano **nunca se envía como inglés**: para el inglés hay un campo propio. Años opcionales. Con solo un número o un CELEX, ofrece **Abrir en la pestaña Unión Europea**.'],
+          ['Tribunal Constitucional', 'El texto **no se envía**: se baja el sumario del BOE de las fechas elegidas (**máximo 31 días**) y se filtran los títulos en tu ordenador.'],
+          ['País Vasco (BOPV)', 'A Open Data Euskadi van **solo el año y el mes**. Se recorre **un mes entero** (hasta 20 páginas de 50 disposiciones), el texto se filtra en tu ordenador por título y materias, y el grupo dice cuántas revisó.'],
+          ['BORME', '**No usa el texto de "¿Qué buscas?"**: solo la **denominación de la empresa** de su propio campo, nunca nombres de personas. **Máximo 31 días**, desde 2009, y provincia opcional. La denominación se compara en tu ordenador y no se envía.'],
+          ['CENDOJ', '**No recibe el texto y no se consulta al buscar.** Solo admite número de resolución y tipo de órgano, y solo se abre tras la autorización que pide el botón de su grupo.'],
+          ['TEDH (HUDOC)', '**No recibe el texto y no se consulta nada.** Solo admite el **n.º de demanda** o el **ECLI** (nunca un nombre de persona). El grupo te lo enseña para copiar y, **solo si pulsas el botón**, abre HUDOC con su buscador vacío en **tu navegador**. La aplicación no consulta, no rellena ni lee HUDOC.'],
+          ['TJUE (jurisprudencia)', '**No usa el texto de "¿Qué buscas?"**: tiene **su propio campo**, para que lo escrito en el cuadro general (donde podría haber un nombre) nunca le llegue. Con un **asunto** (por ejemplo `C-29/25`), un **ECLI** o un **CELEX** abre la ficha de la resolución; con palabras, busca en los títulos en castellano. Algo con forma de asunto pero incompleto ("C-29") pide el formato en vez de buscarse como palabras. A la Oficina de Publicaciones de la UE va solo lo de ese campo. Nunca un nombre de persona.'],
+        ] } },
+        { sub: 'Estados de cada grupo' },
+        { tabla: { cab: ['Estado', 'Qué significa'], filas: [
+          ['Consultando…', 'La fuente aún no ha contestado; se ve el tiempo transcurrido. La Unión Europea tarda a veces medio minuto.'],
+          ['Sin resultados', 'La fuente ha buscado y no ha encontrado nada. El grupo explica qué se miró (fechas, mes, idioma o colección): **no significa que no exista**.'],
+          ['No admite esta búsqueda', 'Esa fuente no sabe buscar con lo escrito y no se ha consultado. El grupo dice qué admite.'],
+          ['Faltan datos', 'Falta o está mal un campo de esa fuente, que queda marcado. Ese grupo no se lanza; los demás sí.'],
+          ['No resuelta, Ambigua, Datos no válidos', 'Estados propios del grupo del TJUE, con su explicación: la resolución no se ha localizado (no significa que no exista), corresponde a varias (no se elige ninguna; se listan) o el dato escrito no tiene una forma válida. No son un fallo de la consulta.'],
+          ['No se pudo consultar', 'La consulta ha fallado (conexión o fuente caída). El botón **Reintentar** repite solo ese grupo.'],
+          ['Solo con tu autorización', 'Grupo del CENDOJ con el número y el órgano ya escritos: no se abre nada hasta que pulses el botón y autorices.'],
+          ['Se abre en tu navegador, si lo pulsas', 'Grupo del TEDH con el dato ya escrito: no se abre nada hasta que pulses **Abrir HUDOC en mi navegador**.'],
+        ] } },
+        { sub: 'Resultados' },
+        { img: 'app_todas_grupos.png', pie: 'Resultados agrupados por fuente, cada grupo con su fuente y su aviso.' },
+        { lista: [
+          'Cada grupo muestra como máximo **15 resultados** (**20** en la Unión Europea). Si hay más, el botón **Ver más en «…»** abre la pestaña de esa fuente con la búsqueda ya hecha (en el TJUE, **Ver más en «TJUE»**); en la Unión Europea el botón es **Afinar en «Unión Europea»**.',
+          'Pulsar el título de un resultado lo abre en la pestaña de su fuente, con su cabecera y sus avisos. La miga **‹ Buscar en todas** te devuelve a los resultados.',
+          'El grupo del BORME no muestra el texto de los actos inscritos (contienen nombres de personas): se lee en la pestaña BORME.',
+          'En el grupo del **CENDOJ**, el botón **Buscar en el CENDOJ…** abre la misma ventana de autorización que en "Verificar escrito" (una autorización por búsqueda) y en el registro figura como **a mano**. Sin número de resolución, el grupo lo dice y ofrece la ficha para hacerlo en tu navegador.',
+          'En el grupo del **TJUE**, cada resultado abre su ficha en la pestaña **TJUE**, con su cabecera y su aviso; la miga **‹ Buscar en todas** te devuelve. Junto a cada resolución va su atribución con el CELEX.',
+          'En el grupo del **TEDH**, **Copiar** deja el dato en el portapapeles y **Abrir HUDOC en mi navegador** abre el buscador vacío con tu navegador predeterminado. El grupo también dice dónde pegarlo: «Número de demanda» o «ECLI» de la búsqueda avanzada. El botón «Buscar» lo pulsas tú. Son sentencias, **no legislación**, y no tienen valor oficial aquí: las versiones auténticas son la inglesa y la francesa (© ECHR-CEDH; uso privado o de información y educación, gratis).',
+        ] },
+      ],
+    },
+    {
+      id: 'buscar',
+      titulo: 'Buscar norma',
+      bloques: [
+        { pasos: [
+          'Escribe el nombre, las siglas o el número oficial ("Estatuto de los Trabajadores", "ET", "42/2015"). Con siglas conocidas (ET, LEC, CP, LOPDGDD…) aparece una lista de sugerencias que lleva directamente a la ficha.',
+          'Si quieres, ajusta los filtros: "Solo normas con vigencia", estatal y/o autonómica y, opcionalmente, comunidades autónomas concretas (si no marcas ninguna, se buscan todas).',
+          'Pulsa **Buscar** y abre la norma que te interese.',
+        ] },
+        { img: 'app_buscar.png', pie: 'Buscar norma: al escribir aparecen sugerencias que llevan directamente a la ficha.' },
+        { sub: 'Ficha de la norma' },
+        'Muestra el título oficial, el identificador BOE, el ELI, si figura como **derogada o anulada** (con la fecha) y el análisis: qué normas posteriores la modifican o derogan, a qué normas anteriores afecta, materias y notas. Las normas relacionadas se pueden abrir desde la propia tabla.',
+        { sub: 'Índice y texto del artículo vigente' },
+        'Con **Ver índice y texto de artículos** puedes escribir el número del artículo ("34", "348 bis") o filtrar el índice. Se muestra la redacción **vigente hoy** con la fecha desde la que está en vigor ("versión vigente desde…"). Si la redacción más reciente aún no ha entrado en vigor, la aplicación lo avisa; si el artículo se ha localizado de forma aproximada, también.',
+        { img: 'app_articulo.png', pie: 'Texto vigente de un artículo, con la fecha desde la que está en vigor.' },
+        { aviso: '**Límite conocido de la fuente.** La colección de legislación consolidada del BOE no incluye todas las normas publicadas. Si una norma que sabes que existe no aparece, no es que no exista: búscala en el diario oficial correspondiente.' },
+      ],
+    },
+    {
+      id: 'escrito',
+      titulo: 'Verificar escrito',
+      bloques: [
+        { sub: 'Comprobar una sola cita' },
+        'Encima del cuadro del escrito está el campo **Comprobar una cita**, de una línea (hasta 300 caracteres): "art. 34 ET", "art. 1902 del Código Civil", "art. 6 del Reglamento (UE) 2016/679", "Ley 39/2015" o una resolución del TJUE por su asunto o su ECLI ("asunto C-29/25"). Escribe el artículo con **art.** (con punto) o **artículo**, seguido de la norma, y pulsa **Comprobar**. Sale la misma fila de resultado que en el escrito y, si la fuente lo devuelve, el **texto literal** del artículo, rotulado según su estado (derogada, aún no en vigor, copia sin comprobar…). Una resolución del TJUE sale en su propia tabla, como en el escrito (ver más abajo). Si no reconoce ninguna cita, falta la norma o es jurisprudencia de otro tribunal, dice **Ninguna cita que comprobar** y explica por qué.',
+        { img: 'app_cita.png', pie: 'Comprobar una cita: estado, versión vigente y texto literal del artículo.' },
+        { sub: 'Verificar un escrito entero' },
+        { pasos: [
+          'Pega el texto (demanda, recurso, contrato, informe…; hasta 200.000 caracteres).',
+          'Pulsa **Verificar citas**. La aplicación detecta citas como "art. 34 del Estatuto de los Trabajadores", "Ley 39/2015" u "Orden de 4 de mayo de 2009" y comprueba cada una contra el BOE y, si el BOE no la resuelve, contra el BOPV. Las citas de reglamentos, directivas y decisiones de la UE se consultan en la Oficina de Publicaciones de la UE, en castellano, y las del Tribunal de Justicia de la UE, también allí, en **su propia tabla**.',
+          'Revisa la tabla: texto citado, norma resuelta, estado, artículo (con su fecha de vigencia), fuente y enlace.',
+          'Si quieres guardarlo, pulsa **Copiar informe como texto** y pégalo donde necesites.',
+        ] },
+        { img: 'app_escrito.png', pie: 'Resultado de verificar un escrito: las citas del TJUE, comprobadas en CELLAR, y las de otros tribunales, sin verificar. Los números del Tribunal Supremo y del TEDH son inventados.' },
+        { tabla: { cab: ['Estado', 'Qué significa'], filas: [
+          ['Correcta', 'La norma existe, está vigente y, si se cita un artículo, el artículo existe.'],
+          ['Derogada / Anulada / Vigencia agotada', 'La norma ya no está en vigor según la fuente (con la fecha, si la hay).'],
+          ['No vigente', 'El acto de la Unión Europea figura como no vigente.'],
+          ['Ambigua', 'La cita puede ser de varias normas, o sus datos (rango, número, fecha) no cuadran con seguridad con ninguna: **la aplicación no elige** y no da vigencia ni texto. Si hay candidatas, las lista con su enlace. Completa la cita y vuelve a comprobarla.'],
+          ['Sin comprobar', 'No se ha podido comprobar que el texto sea el vigente. En una norma del BOE, porque no se pudo consultar si ha cambiado y sale de una copia guardada en tu ordenador; en una de la Unión Europea, porque la fuente no dio la última versión consolidada y se usa una anterior o el texto original (la fila lo dice). No cuenta como correcta ni como cita con problemas: el resumen la cuenta aparte. Repite la verificación más tarde.'],
+          ['Artículo no encontrado', 'La norma existe pero no tiene ese artículo o esa disposición: revisa el número.'],
+          ['Apartado por revisar', 'El artículo existe, pero el apartado o la letra que se cita ("14.9", "52 d)") no se ha localizado en su texto, o consta derogado. No cuenta como correcta: léelo. Los párrafos e incisos ("párrafo segundo") no se comprueban, y la fila lo dice.'],
+          ['Artículo sin contenido', 'El artículo figura en el índice de la norma, pero está suprimido, derogado o anulado: no tiene redacción vigente. No cuenta como correcta.'],
+          ['Aún no vigente', 'La redacción publicada todavía no ha entrado en vigor.'],
+          ['No resuelta', 'No se ha podido identificar la norma. **No significa que la cita sea falsa:** puede ser normativa que no está en estas fuentes (por ejemplo, de otra comunidad, reglamentaria o europea). Revísala a mano.'],
+          ['Estado incierto / Error', 'La fuente no permite asegurar la vigencia, o la consulta falló (por ejemplo, sin conexión).'],
+        ] } },
+        'Se verifican hasta 60 citas por escrito, contando las del TJUE, que van al final; si hay más, la aplicación dice cuántas quedaron sin verificar y, de las del TJUE, cuáles (divide el texto). Las demás sentencias que cite el escrito se listan **aparte**: las del Tribunal Constitucional, con un enlace a su pestaña; las del Supremo y las Audiencias, como "No verificada: requiere consulta en el CENDOJ"; las del Tribunal Europeo de Derechos Humanos, como "No verificada: requiere consulta en HUDOC".',
+        { sub: 'Citas del Tribunal de Justicia de la UE' },
+        'Las resoluciones del Tribunal de Justicia y del Tribunal General citadas por su **número de asunto** ("C-29/25", "T-145/24", con "asunto" o sin él) o por su **ECLI** europeo se comprueban en CELLAR y salen en **su propia tabla**, con su recuento, su nota y su aviso. Son jurisprudencia, **no cuentan como citas de normas** en el resumen. Una cita del TJUE sin asunto ni ECLI no se detecta.',
+        { tabla: { cab: ['Estado', 'Qué significa'], filas: [
+          ['Existe y los datos citados coinciden', 'La resolución está en CELLAR y coinciden todos los datos que trae la cita (tipo, fecha y ECLI, los que haya).'],
+          ['Existe', 'Está en CELLAR, pero la cita no trae datos que comparar o alguno no se ha podido comparar: la fila dice cuál.'],
+          ['No coincide: fecha / ECLI / tipo', 'Un dato de la cita no es el de CELLAR. La fila da los dos valores. Revisa la cita: la aplicación no la corrige.'],
+          ['Ambigua', 'La referencia corresponde a más de una resolución: no se elige ninguna y se listan.'],
+          ['No resuelta', 'No se ha localizado en CELLAR. **No significa que la cita sea falsa:** compruébala a mano.'],
+          ['No se pudo consultar', 'CELLAR no ha respondido. Vuelve a comprobarla en unos minutos.'],
+        ] } },
+        { lista: [
+          '**Cómo se leen el tipo y la fecha:** solo se compara lo escrito **justo antes del número de asunto** y unido a él, como en "sentencia del Tribunal de Justicia de 5 de marzo de 2049, asunto C-1/49" (ejemplo inventado), "STJUE de…", "auto del Tribunal General de…" o "las SSTJUE de…". Entre esa cabecera y el número solo caben "asunto", "dictada en…" o el nombre de las partes. Una fecha escrita **después** del número no se compara. Ante la duda no se compara nada: mejor "Existe" que un "coincide" o un "no coincide" falsos.',
+          'El **ECLI** se une al asunto que tiene justo al lado. Si el escrito menciona varias veces el mismo asunto, se juntan las menciones que no se contradicen; si se contradicen, salen en dos filas.',
+          'A CELLAR solo van el asunto, el ECLI o el CELEX. El tipo y la fecha se comparan en tu ordenador. **Nunca** sale el texto del escrito ni el nombre de las partes.',
+          '**No se comprueba el apartado citado ni lo que el escrito atribuye a la resolución:** eso solo se sabe leyéndola. El botón **Ver la ficha** de cada fila la abre en la pestaña TJUE, y la miga te devuelve a "Verificar escrito".',
+          '**"Puede no ser del TJUE":** un número con la forma "C-12/24" puede ser un expediente propio o de otro órgano. Si la aplicación no ve unida a él una sentencia, un auto o unas conclusiones del Tribunal de Justicia o del General (delante), ni el nombre de uno de esos tribunales justo detrás, la fila lo avisa. En **Comprobar una cita**, un asunto escrito solo ("asunto C-29/25") se da por del TJUE.',
+          'El informe copiado tiene una sección propia para el TJUE, con la atribución de cada resolución por su CELEX.',
+        ] },
+      ],
+    },
+    {
+      id: 'cendoj',
+      titulo: 'Sentencias del Supremo y de las Audiencias: el CENDOJ',
+      bloques: [
+        'La jurisprudencia del Tribunal Supremo, la Audiencia Nacional, los Tribunales Superiores de Justicia y las Audiencias Provinciales está en el **CENDOJ** (Centro de Documentación Judicial del CGPJ). Sus condiciones permiten la consulta **para uso particular**, pero no la descarga masiva ni la reutilización para crear bases de datos sin licencia. Por eso la aplicación **no consulta el CENDOJ por su cuenta**: solo te ayuda a lanzar tú cada búsqueda, una a una y con tu autorización.',
+        { sub: 'Cómo buscar una sentencia citada en el escrito' },
+        { pasos: [
+          'En la tabla de jurisprudencia, pulsa **Buscar en el CENDOJ…** junto a la cita. La aplicación propone el **número de resolución** que trae la cita ("N/AAAA") y el **tipo de órgano** según las siglas: STS y ATS → Tribunal Supremo; SAN y AAN → Audiencia Nacional; STSJ y ATSJ → Tribunal Superior de Justicia; SAP y AAP → Audiencia Provincial. Si la cita no trae número (por ejemplo, "sentencia del Tribunal Supremo de 1 de enero de 2001"), te pide que lo escribas.',
+          'Se abre la **ventana de autorización** con los valores exactos que se enviarán. Léela y pulsa **Autorizar esta búsqueda**, **No autorizar** o **Prefiero hacerla yo a mano**. Cerrar la ventana o pulsar Esc equivale a no autorizar.',
+          'Si autorizas, se abre un **panel aparte con la web del CENDOJ**. La aplicación rellena los dos campos, pero **no pulsa "Buscar"**: la búsqueda la lanzas tú con ese botón. Ves la página exactamente como en tu navegador.',
+          'Al abrirse el panel, el CENDOJ muestra su propio **"Aviso legal"** encima del formulario: léelo y ciérralo con la ✕. Comprueba que el número y el tipo de órgano están rellenos y pulsa tú **"Buscar"**.',
+          '**Lee tú el resultado.** El mismo número puede corresponder a varias salas: comprueba la sala, la fecha y la materia antes de darla por buena.',
+          'Si la has comprobado, despliega **Anotar mi comprobación**, marca "Verificada por mí en el CENDOJ" y, si quieres, escribe el ROJ y el ECLI. La anotación aparece en la tabla y en el informe copiado como **anotación tuya**.',
+        ] },
+        { img: 'app_autorizacion.png', pie: 'Ventana de autorización: solo se envían el número de resolución y el tipo de órgano.' },
+        { sub: 'Buscar una sentencia suelta' },
+        'Debajo de la verificación está siempre el recuadro **Buscar una sentencia en el CENDOJ**: escribe el número de resolución (formato N/AAAA), elige el tipo de órgano y pulsa **Buscar en el CENDOJ…**. Si pegas la cita con sus siglas delante (las del Supremo, por ejemplo, y el número 99999/2001), la aplicación se queda con el número (99999/2001) y rellena sola el tipo de órgano (Tribunal Supremo); nunca corta en silencio lo que escribes y, si no encuentra un número N/AAAA, te lo dice sin borrar nada. Sigue la misma ventana de autorización. También puedes pedirla desde el grupo **CENDOJ** de la pestaña "Buscar en todas", que funciona igual.',
+        { sub: 'Qué se envía y qué no' },
+        { lista: [
+          'Se envían **solo** "Nº Resolución" y "Tipo de órgano". **Nunca una fecha** (una cita con número y año no da la fecha exacta, y una fecha equivocada hace fallar la búsqueda), ni texto libre, ni el texto de tu escrito.',
+          '**Una autorización = una búsqueda.** No hay búsquedas en lote: para buscar varias sentencias, cada una necesita su propia autorización, y entre dos búsquedas hay una pausa obligatoria de unos segundos.',
+          'El panel usa una **sesión de navegación aislada** que no se guarda en disco y se borra al cerrarlo. Solo navega dentro de `www.poderjudicial.es`; cualquier otro enlace, o un documento que quieras descargar, se abre en tu navegador.',
+          'La aplicación **no pasa de página, no abre resultados, no descarga documentos y no lee ni guarda la página de resultados.** Lo que hay en el panel solo lo lees tú.',
+          'Si el CENDOJ muestra un **CAPTCHA** o cualquier control antibots, la aplicación se detiene: resuélvelo tú en el panel o haz la búsqueda a mano.',
+          'Cada búsqueda autorizada queda anotada en el **registro local** (`cendoj-autorizaciones.jsonl`, en la carpeta de datos): fecha y hora, número y tipo de órgano. Sirve para demostrar que cada consulta se hizo a petición tuya. No contiene nada del resultado y no sale de tu ordenador. Debajo del recuadro de búsqueda, en **Registro de las búsquedas que has autorizado**, puedes **verlo**, **exportarlo** a un archivo (la aplicación te pregunta dónde guardarlo) y **borrarlo** (te pide confirmación) cuando quieras.',
+          'Las anotaciones "Verificada por mí en el CENDOJ" se guardan solo mientras la aplicación está abierta.',
+        ] },
+        { img: 'app_registro.png', pie: 'Registro de las búsquedas autorizadas: puedes verlo, exportarlo y borrarlo. Números de resolución inventados.' },
+        { sub: 'Modo manual (siempre disponible)' },
+        'Si prefieres no autorizar, o si el relleno automático falla (por ejemplo, porque el CENDOJ ha cambiado su página), la aplicación muestra una **ficha** con los valores y un botón **Copiar** por campo, y el botón **Abrir el buscador del CENDOJ en mi navegador** (abre la página vacía; no envía nada). En el buscador, usa los campos "Nº Resolución" y "Tipo de órgano".',
+        { img: 'app_ficha_manual.png', pie: 'Ficha del modo manual, con los valores para copiar y los avisos.' },
+        { alerta: '**Al buscar a mano:** nunca rellenes "Fecha resolución" con una fecha que no hayas confirmado; el mismo número de resolución puede corresponder a varias salas; y no combines "Texto libre" con "Jurisdicción" o "Tipo de resolución": la página pierde el texto libre (fallo comprobado del buscador).' },
+        { aviso: 'Esta aplicación no describe de qué trata ninguna sentencia del Supremo ni de las Audiencias. Una cita de jurisprudencia solo está verificada si la has comprobado tú en el CENDOJ.' },
+      ],
+    },
+    {
+      id: 'tedh',
+      titulo: 'Sentencias del Tribunal Europeo de Derechos Humanos: HUDOC',
+      bloques: [
+        'La jurisprudencia del **Tribunal Europeo de Derechos Humanos** (TEDH, Estrasburgo) está en su base **HUDOC**. La aplicación **no accede a HUDOC**: no consulta, no rellena su buscador ni le envía nada. Solo localiza las citas en tu escrito, en tu ordenador, y la comprobación la haces tú en tu navegador. También puedes llegar a HUDOC desde la casilla **TEDH (HUDOC)** de "Buscar en todas".',
+        'Reconoce las citas con "STEDH", "ATEDH" o "sentencia del Tribunal Europeo de Derechos Humanos" seguidas de una fecha, un número de demanda o un ECLI, y los ECLI del TEDH sueltos. Una cita que solo traiga el nombre del asunto **no se lista**: revisa también el escrito a mano.',
+        'En la tabla, la cita aparece **sin el nombre de las partes** (muchas sentencias del TEDH se conocen por el nombre de una persona): solo fecha, número de demanda y ECLI.',
+        { pasos: [
+          'Pulsa **Abrir HUDOC en mi navegador** (abre `https://hudoc.echr.coe.int/spa` con el buscador vacío).',
+          'Copia con su botón el **número de demanda** o el **ECLI**. En HUDOC, abre la búsqueda avanzada y pégalo en «Número de demanda» o «ECLI».',
+          'Lee tú la sentencia y comprueba que es la que cita el escrito (fecha, Sala y materia).',
+          'Si la has comprobado, despliega **Anotar mi comprobación**, marca "Verificada por mí en HUDOC" y, si quieres, escribe el ECLI. Aparece en la tabla y en el informe como **anotación tuya**, y solo dura mientras la aplicación está abierta.',
+        ] },
+        { img: 'app_hudoc.png', pie: 'Citas del TEDH de un escrito, con una marcada como verificada por el usuario. Números inventados.' },
+        { aviso: 'Una sentencia del TEDH **no es legislación**. Las versiones auténticas son la inglesa y la francesa; una traducción al castellano no es oficial. El aviso legal del TEDH permite reproducir sus textos para uso privado o de información y educación, gratis y citando «© ECHR-CEDH».' },
+      ],
+    },
+    {
+      id: 'tc',
+      titulo: 'Tribunal Constitucional',
+      bloques: [
+        'Las sentencias del Tribunal Constitucional se publican en el BOE, y la aplicación las consulta en su **sumario diario**. Son **sentencias, no legislación**: la pantalla lo recuerda siempre.',
+        { pasos: [
+          'Elige el intervalo de fechas de publicación en el BOE (**máximo 31 días** por búsqueda: el BOE no permite buscar sentencias por texto, solo recorrer el sumario día a día).',
+          'Opcionalmente, filtra por palabras del **título**. Es un filtro local sobre lo ya descargado, no una búsqueda en el texto de la sentencia.',
+          'Abre una sentencia para ver sus datos y su texto, con los botones **Abrir PDF oficial (única versión auténtica)** y **Abrir en boe.es**.',
+        ] },
+        { img: 'app_tc.png', pie: 'Resoluciones del Tribunal Constitucional publicadas en el BOE en el último mes, filtradas por palabras del título.' },
+        { aviso: 'Solo el **PDF del BOE** tiene valor oficial y auténtico; ni el HTML ni el texto que muestra la aplicación lo tienen.' },
+      ],
+    },
+    {
+      id: 'bopv',
+      titulo: 'País Vasco (BOPV)',
+      bloques: [
+        'Normativa del Boletín Oficial del País Vasco a través de **Open Data Euskadi** (Gobierno Vasco, licencia CC BY 4.0), una fuente distinta del BOE con su propio aviso. Incluye órdenes y resoluciones que el BOE no recoge.',
+        { pasos: [
+          'Indica el **año** (obligatorio) y, si quieres, el **mes**.',
+          'Opcionalmente, escribe palabras para filtrar. La API del BOPV no busca por texto: el filtro se aplica **solo sobre la página descargada** (50 normas) y la pantalla lo dice. Usa "Página siguiente" para recorrer el resto.',
+          'Abre una norma para ver su ficha, su vigencia según el BOPV, las descargas oficiales (PDF/EPUB) y el texto reconstruido.',
+        ] },
+        { img: 'app_bopv.png', pie: 'País Vasco (BOPV): el filtro de palabras se aplica solo a la página descargada.' },
+        'En la pestaña "Buscar en todas" se recorre en cambio un mes entero (hasta 20 páginas de 50).',
+        'En "Verificar escrito", el BOPV se usa automáticamente para las citas que el BOE no resuelve, siempre que la cita traiga la fecha de la disposición ("Orden de 4 de mayo de 2009…").',
+      ],
+    },
+    {
+      id: 'borme',
+      titulo: 'BORME (Registro Mercantil)',
+      bloques: [
+        'El **Boletín Oficial del Registro Mercantil** lo publica la Agencia Estatal BOE. La aplicación consulta su **sumario diario** para encontrar lo publicado sobre **una empresa**: constituciones, nombramientos y ceses, cambios de domicilio o de capital, convocatorias de juntas, fusiones, escisiones… Es **Registro Mercantil, no legislación**: la pantalla lo recuerda siempre.',
+        { pasos: [
+          'Escribe la **denominación de la empresa** ("Construcciones Ejemplo"; la forma social, "S.A.", "S.L.", es opcional). Se buscan las palabras seguidas y completas, sin distinguir mayúsculas ni acentos.',
+          'Si la sabes, elige la **provincia del registro mercantil**. Sin ella se buscan en toda España los **anuncios** (Sección Segunda) y los **actos inscritos** (Sección Primera, que el BORME publica en un documento por provincia y día: la aplicación usa el índice alfabético de sociedades de cada día para descargar solo los de la provincia donde aparece la empresa). Con provincia, los actos inscritos se buscan solo en ella y la búsqueda es más rápida.',
+          'Indica el intervalo de fechas de publicación (**máximo 31 días** y desde 2009: el BORME no permite buscar por texto, solo recorrer su sumario día a día; un mes entero sin provincia puede tardar unos segundos) y pulsa **Buscar en el BORME**.',
+          'Los actos inscritos se muestran con su texto. Los anuncios se abren para ver el texto completo. Cada resultado lleva el documento, su **PDF oficial** y la fecha de actualización.',
+        ] },
+        { img: 'app_borme.png', pie: 'BORME: lo publicado sobre una empresa, buscado solo por su denominación, con enlace a su PDF oficial.' },
+        { alerta: '**Datos personales.** El BORME publica nombres de administradores, apoderados, socios únicos o liquidadores, por mandato legal y para la **publicidad mercantil**. Úsalos solo para esa finalidad, con respeto a la normativa de protección de datos. Por eso la aplicación **solo busca por la denominación de la empresa** (nunca por nombre de persona: la búsqueda no mira el cuerpo de los actos), solo muestra los actos de la empresa buscada (nunca el documento entero de una provincia) y **no guarda en disco** ningún acto ni anuncio.' },
+        { aviso: 'Solo el **PDF del BORME** firmado electrónicamente tiene carácter oficial y auténtico (Real Decreto 1979/2008). Que no aparezca nada no significa que la empresa no exista: puede haber publicaciones fuera de las fechas o, si elegiste provincia, en otra.' },
+      ],
+    },
+    {
+      id: 'ue',
+      titulo: 'Unión Europea',
+      bloques: [
+        'Reglamentos, directivas y decisiones de la Unión Europea desde **CELLAR**, el repositorio de la **Oficina de Publicaciones de la UE** (base de EUR-Lex): una fuente distinta del BOE, con su propio aviso. No incluye los Tratados ni la Carta de los Derechos Fundamentales. La jurisprudencia del Tribunal de Justicia está en su propia pestaña, **TJUE**, con su propio aviso: una sentencia no es una norma.',
+        { sub: 'Idioma' },
+        'El selector **Idioma de los resultados y del texto** ofrece **castellano** o **inglés** (castellano por defecto). Si un acto o su texto no está en el idioma elegido, aparece **No disponible en ese idioma**: la aplicación **no cambia de idioma por su cuenta**; el otro solo se pide si pulsas el botón **Probar en inglés** o **Probar en castellano**, y tampoco está garantizado que exista.',
+        { sub: 'Encontrar un acto' },
+        { lista: [
+          '**Ir a un acto concreto:** escribe la cita ("Reglamento (UE) 2016/679", "Directiva 95/46/CE"), unas siglas conocidas ("RGPD") o el número CELEX y pulsa **Ver ficha**.',
+          '**Buscar por palabras del título:** en castellano, en inglés o en los dos (con los dos suele encontrarse más), con tipo de acto y años opcionales. Busca en el título, no en el articulado; distingue las tildes, un asterisco final busca por comienzo de palabra ("consum*") y con solo el año inicial se busca ese año. Se muestran hasta 20 resultados, los más recientes primero. La primera consulta puede tardar medio minuto.',
+        ] },
+        { sub: 'Ficha, índice y artículos' },
+        'La ficha dice si el acto está **en vigor** según CELLAR o su **fin de vigencia**, cómo se le conoce, las versiones consolidadas y qué actos lo modifican. Con **Ver índice y texto de artículos** se abre el índice de la versión que rige hoy y el texto de cada artículo. La fecha que acompaña a un **texto consolidado** es la de esa versión, no la del cambio de ese artículo. Si el acto no está vigente, o la última versión consolidada no trae articulado, la pantalla lo avisa.',
+        { img: 'app_ue.png', pie: 'Índice y texto de un artículo de un acto de la Unión Europea, con la versión consolidada.' },
+        { aviso: '**Valor documental.** El texto consolidado de la Unión Europea es un instrumento de documentación sin efecto jurídico: **solo es auténtico lo publicado en el Diario Oficial de la Unión Europea (DOUE)**. Cada pantalla ofrece el enlace al Diario Oficial.' },
+      ],
+    },
+    {
+      id: 'tjue',
+      titulo: 'Jurisprudencia del Tribunal de Justicia de la UE (TJUE)',
+      bloques: [
+        'Sentencias, autos y conclusiones del Abogado General del **Tribunal de Justicia** y del **Tribunal General** de la Unión Europea, desde **CELLAR**, el repositorio de la **Oficina de Publicaciones de la UE** (base de EUR-Lex). Es la misma oficina que la normativa europea, pero son **jurisprudencia, no legislación**: la pestaña **TJUE** lo recuerda siempre con una banda arriba, y su cabecera, su pie y su aviso son distintos de los de la pestaña "Unión Europea".',
+        { alerta: '**Nunca busques por el nombre de una persona.** Busca por asunto, ECLI, CELEX o palabras de la materia. Los títulos y los textos pueden contener nombres de particulares (sobre todo en resoluciones antiguas): la aplicación los enseña como vienen de CELLAR, pero no deben usarse para localizar a nadie. Un nombre no se puede detectar técnicamente; por eso el aviso está junto a cada campo.' },
+        { sub: 'Encontrar una resolución' },
+        { lista: [
+          '**Ir a una resolución:** escribe el **asunto** ("C-29/25", "T-145/24"), el **ECLI** ("ECLI:EU:C:2026:994") o el número **CELEX** y pulsa **Ver ficha**. Con un asunto, el desplegable **Si es un asunto, ver** elige el documento: la sentencia (o el auto, si no hay sentencia), la sentencia, el auto o las conclusiones. Si el dato no tiene una forma válida, sale **Datos no válidos** con el formato que se espera, y no se consulta nada.',
+          '**Buscar por palabras del título:** en castellano, en inglés o en los dos (con los dos suele encontrarse más), con tipo (sentencias, autos o conclusiones), tribunal y años opcionales. Busca en el título, no en el texto de la resolución; distingue las tildes y un asterisco final busca por comienzo de palabra ("hipotec*"). Con solo el año inicial se busca desde ese año hasta hoy. Los resultados salen los más recientes primero; si hay más de los que se muestran, la pantalla te pide acotar.',
+          'También se llega desde la casilla **TJUE** de "Buscar en todas" y desde el botón **Ver la ficha** de una cita en "Verificar escrito".',
+        ] },
+        { sub: 'Idioma' },
+        'Castellano o inglés, como en la pestaña "Unión Europea". Si la resolución no está en el idioma elegido, sale **No disponible en ese idioma** y, si lo hay, el botón **Probar en inglés** o **Probar en castellano**: la aplicación nunca cambia de idioma por su cuenta. Algunas resoluciones solo están en la lengua del procedimiento o en francés: para esas, usa el enlace a EUR-Lex.',
+        { sub: 'Ficha' },
+        'Asunto, tipo de documento, tribunal, fecha, ECLI, formación, procedimiento, país de origen, materias, resolución nacional de origen e idiomas en los que hay texto. Debajo, los **documentos del mismo asunto** (sentencia, auto, conclusiones…), cada uno con su CELEX, para abrirlos.',
+        { lista: [
+          'Si el asunto está en CELLAR pero sin el documento pedido (por ejemplo, solo con conclusiones), la ficha lo dice y enseña los que hay, sin abrir ninguno por su cuenta.',
+          '**Ambigua:** la referencia corresponde a varias resoluciones. No se elige ninguna: se listan para que abras la que buscas.',
+          '**No resuelta:** no se ha localizado. No significa que no exista: CELLAR puede no tenerla todavía. En asuntos acumulados, prueba con el ECLI o el CELEX.',
+          '**Abrir en EUR-Lex** y **Abrir el asunto en InfoCuria** (la web del propio Tribunal) abren esas páginas en tu navegador, solo si los pulsas; la aplicación no consulta ninguna de las dos. En asuntos antiguos o acumulados, InfoCuria puede no mostrar resultados: usa EUR-Lex.',
+        ] },
+        { sub: 'Leer la resolución por tramos' },
+        { pasos: [
+          'En la ficha, pulsa **Leer la resolución**. Sale el **índice por secciones** y, si lo hay, el botón **Ver el fallo**.',
+          'Pulsa una sección para leer sus apartados: como máximo **10 apartados o 12.000 caracteres** cada vez. **Siguiente tramo** sigue por donde ibas. Con **Ir al apartado número** lees uno suelto.',
+          'Un apartado muy largo se corta en una frase y la pantalla lo dice: el resto, en EUR-Lex.',
+        ] },
+        { img: 'app_tjue.png', pie: 'Lectura de una resolución del TJUE por tramos: índice por secciones a la izquierda y apartados numerados a la derecha.' },
+        'No hay botón para cargar en pantalla la resolución entera: se lee por tramos. Si el documento no tiene apartados numerados reconocibles, sale **Sin apartados numerados** y no se enseña texto sin estructura: usa el enlace a EUR-Lex.',
+        { aviso: '**Edición provisional.** Si el documento de origen lo indica así, una banda lo avisa en la lectura (y lo dicen también la copia y el archivo guardado): el texto puede cambiar.' },
+        { sub: 'Copiar y guardar' },
+        { lista: [
+          '**Copiar con atribución** copia lo que estás leyendo (un tramo, un apartado o el fallo) con el asunto, el ECLI, los apartados, "Edición provisional" si lo es, y la **atribución**: «Fuente: EUR-Lex, CELEX …, © Unión Europea, https://eur-lex.europa.eu». Inclúyela siempre que reproduzcas el texto. Un apartado cortado se copia diciendo que está cortado.',
+          '**Guardar en mi ordenador…** crea un archivo de texto con la resolución **entera** (el límite de 10 apartados es solo de la pantalla), con el asunto, el ECLI, la atribución con el CELEX, la fecha de consulta y el enlace a EUR-Lex; dice que es texto extraído y limpiado, no la versión auténtica, y "Edición provisional" si lo es. El nombre propuesto lleva solo el asunto (por ejemplo, `TJUE_C-29-25.txt`), nunca el nombre de las partes. Primero una ventana te avisa y te pregunta; después eliges tú dónde guardarlo. Una resolución cada vez, y solo si lo pides.',
+        ] },
+        { alerta: '**Datos personales en el archivo que guardas.** El texto de una resolución puede contener los nombres de las partes y otros datos personales. La aplicación no guarda por su cuenta el texto de ninguna resolución; si lo guardas tú, eres responsable de su uso conforme a la normativa de protección de datos y de borrarlo cuando ya no lo necesites.' },
+        { aviso: '**Jurisprudencia, no legislación, y texto documental.** Una resolución del Tribunal de Justicia o del Tribunal General no es una norma ni, por sí sola, "jurisprudencia reiterada". El texto que muestra la aplicación es documental, extraído y limpiado (sin notas al pie ni formato): solo son auténticas las versiones publicadas en la Recopilación de la Jurisprudencia. Para citar en un escrito, contrasta con EUR-Lex.' },
+      ],
+    },
+    {
+      id: 'problemas',
+      titulo: 'Si algo no va bien',
+      bloques: [
+        { tabla: { cab: ['Qué pasa', 'Qué hacer'], filas: [
+          ['"Error en la consulta" en todo', 'Comprueba la conexión a Internet. Si estás detrás de un proxy, la aplicación usa el de Windows: comprueba que el navegador sí navega.'],
+          ['Una norma que existe no aparece', 'Límite conocido de la colección consolidada del BOE: no incluye todas las normas publicadas. Búscala en el diario oficial.'],
+          ['Una cita sale "No resuelta"', 'No significa que sea falsa. Comprueba que el escrito cita la norma por su nombre o número oficial y revísala a mano.'],
+          ['Una cita sale "Ambigua"', 'La aplicación no ha querido elegir. Añade el rango, el número o la fecha de la norma, o abre las candidatas que se listen.'],
+          ['Una cita sale "Sin comprobar"', 'No se ha podido comprobar que el texto sea el vigente: lee el aviso de la fila y repite la verificación más tarde.'],
+          ['Un grupo de "Buscar en todas" dice "No se pudo consultar"', 'Pulsa **Reintentar** en ese grupo; los resultados de los demás se mantienen.'],
+          ['La Unión Europea tarda o no responde', 'La Oficina de Publicaciones a veces tarda medio minuto o falla de forma pasajera. Vuelve a intentarlo, con palabras más concretas o eligiendo el tipo de acto.'],
+          ['Una resolución del TJUE sale "No disponible en ese idioma"', 'Pulsa **Probar en …** si aparece, o usa el enlace a EUR-Lex: algunas resoluciones solo están en la lengua del procedimiento o en francés.'],
+          ['Una resolución del TJUE sale "Sin apartados numerados"', 'La aplicación no ha reconocido su estructura y no enseña texto suelto. Léela en EUR-Lex con el enlace.'],
+          ['Una cita del TJUE avisa "Puede no ser del TJUE"', 'Comprueba a qué se refiere ese número en el escrito: puede ser un expediente propio o de otro órgano.'],
+          ['El CENDOJ no se rellena solo', 'La página del CENDOJ puede haber cambiado. Usa la ficha del modo manual: los valores están listos para copiar.'],
+          ['Aparece un CAPTCHA en el CENDOJ', 'La aplicación se ha detenido a propósito. Resuélvelo tú en el panel o busca a mano en tu navegador.'],
+          ['"Espera N s antes de la siguiente búsqueda"', 'Pausa obligatoria entre búsquedas en el CENDOJ. Espera y vuelve a pedirla.'],
+          ['El BORME no encuentra una empresa', 'Comprueba la denominación exacta (palabras completas, sin abreviar) y las fechas. Si elegiste provincia, prueba con «Todas las provincias».'],
+        ] } },
+      ],
+    },
+    {
+      id: 'condiciones',
+      titulo: 'Condiciones de uso',
+      bloques: [
+        'La aplicación es gratuita, sin actividad económica y de código abierto (licencia MIT). Estas condiciones regulan cómo se usa frente a las fuentes que consulta.',
+        { lista: [
+          '**Uso personal y manual:** consultas puntuales, hechas por una persona, una a una.',
+          '**Prohibidas las consultas masivas:** no se puede usar la aplicación, ni versiones modificadas de ella, para descargar, recopilar o indexar de forma masiva o sistemática contenidos del BOE (incluido el BORME), de Open Data Euskadi, de la Oficina de Publicaciones de la UE (normativa y jurisprudencia del TJUE), de EUR-Lex, del CENDOJ, de HUDOC o de InfoCuria, ni para recorrer listados completos ni para alimentar bases de datos o servicios de terceros.',
+          '**No eludir los límites:** una autorización por cada búsqueda en el CENDOJ, pausa entre búsquedas, el botón "Buscar" lo pulsas tú, lees tú el resultado y la aplicación se detiene ante un CAPTCHA. No se pueden desactivar, automatizar ni sortear.',
+          '**Respeta las condiciones de cada fuente:** BOE (también para el BORME, cuyos datos personales solo pueden tratarse con pleno respeto al RGPD y a la LOPDGDD); Open Data Euskadi (licencia CC BY 4.0, citando la fuente); Unión Europea (reutilización autorizada por la Decisión 2011/833/UE, citando la fuente; texto consolidado, CC BY 4.0); CGPJ para el CENDOJ, incluido su aviso legal; jurisprudencia del TJUE de la Oficina de Publicaciones (reutilización permitida con un uso que no induzca a error, respetando la protección de datos y reconociendo la fuente: «Fuente: EUR-Lex, CELEX …, © Unión Europea»); y Tribunal Europeo de Derechos Humanos para HUDOC (uso privado o de información y educación, gratis y citando «© ECHR-CEDH»). La aplicación no da ninguna autorización del CGPJ.',
+          '**Datos personales del BORME:** los nombres de personas que publica el BORME solo pueden usarse para la publicidad mercantil para la que se publican. No se puede usar la aplicación para perfilar, localizar o hacer seguimiento de personas, ni para recopilar sus datos.',
+          '**Datos personales de las resoluciones del TJUE:** sus títulos y textos pueden contener nombres de las partes. No busques por el nombre de una persona. Si guardas una resolución en tu ordenador, eres responsable de su uso conforme a la normativa de protección de datos.',
+          '**Sin valor oficial:** los textos son de consulta. Solo vale el texto publicado en el diario oficial (para el TJUE, la Recopilación de la Jurisprudencia). Una cita del Supremo, de las Audiencias o del TEDH solo está verificada si la has comprobado tú en su fuente (CENDOJ o HUDOC); de una del TJUE la aplicación comprueba que existe y sus datos, no el apartado citado ni lo que el escrito dice de ella.',
+          '**Responsabilidad:** el uso que hagas de la aplicación y de lo que consultes con ella es responsabilidad tuya. Se ofrece "tal cual", sin garantías.',
+        ] },
+      ],
+    },
+    {
+      id: 'avisos',
+      titulo: 'Avisos de cada fuente',
+      bloques: [
+        { lista: [
+          '**BOE · legislación consolidada:** texto consolidado sin valor oficial: solo lo tiene el texto publicado en el diario oficial (art. 3.1 del Real Decreto 181/2008). Fuente: Agencia Estatal Boletín Oficial del Estado.',
+          '**BOE · sumario diario (Tribunal Constitucional):** sentencias, no legislación. Solo el PDF del BOE tiene valor oficial y auténtico.',
+          '**BOE · BORME (Boletín Oficial del Registro Mercantil):** actos y anuncios del Registro Mercantil, no legislación. Solo el PDF firmado tiene carácter oficial y auténtico (Real Decreto 1979/2008). Contiene datos personales publicados para la publicidad mercantil. Basado en datos de la Agencia Estatal Boletín Oficial del Estado.',
+          '**Open Data Euskadi · BOPV (Gobierno Vasco):** datos con licencia CC BY 4.0; el texto mostrado es una reconstrucción sin valor oficial; solo el PDF/EPUB del BOPV lo tiene.',
+          '**Oficina de Publicaciones de la UE · CELLAR (EUR-Lex):** © Unión Europea. Reutilización autorizada (Decisión 2011/833/UE); texto consolidado con licencia CC BY 4.0, extraído y limpiado de su XHTML (sin notas ni marcas de modificación). Es documental y sin efecto jurídico: solo es auténtico el Diario Oficial de la Unión Europea (Reglamento (UE) n.º 216/2013).',
+          '**CENDOJ (Consejo General del Poder Judicial):** consulta para uso particular; prohibidos el uso comercial y la descarga masiva. La aplicación no accede al CENDOJ por su cuenta ni reutiliza sus datos.',
+          '**HUDOC (Tribunal Europeo de Derechos Humanos):** © ECHR-CEDH. La aplicación no accede a HUDOC ni reutiliza sus datos; solo abre su buscador en tu navegador.',
+          '**Oficina de Publicaciones de la UE · CELLAR (EUR-Lex), jurisprudencia del TJUE:** fuente: EUR-Lex, © Unión Europea; al reproducir una resolución, incluye su atribución con el CELEX. Jurisprudencia, **no legislación**. Texto documental, extraído y limpiado: solo son auténticas las versiones de la Recopilación de la Jurisprudencia, y una "Edición provisional" puede cambiar. Nunca por el nombre de una persona física. La aplicación no consulta InfoCuria: solo abre el asunto en tu navegador si pulsas el enlace.',
+        ] },
+        'Esta aplicación no es un servicio oficial ni sustituye el asesoramiento jurídico.',
+      ],
+    },
+  ],
+};
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { AYUDA };
+else globalThis.AYUDA = AYUDA;
